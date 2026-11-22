@@ -247,6 +247,7 @@ const pendenciasVoo = (d) => {
   if (!d.hora_real) faltaHora.push('hora real');
   if (faltaHora.length) p.push(`Horários não preenchidos: ${faltaHora.join(', ')}`);
   if (!String(d.rota || '').trim()) p.push('Rota não informada');
+  else if (destinosDaRota(d.rota).length === 0) p.push(`Rota incompleta: só tem a origem (${codigosRota(d.rota)[0]}), falta o destino`);
   if (vazio(d.pax) || Number(d.pax) === 0) p.push('Total de PAX não informado');
   if (vazio(d.peso_pax)) p.push('Peso de PAX não informado');
   if (vazio(d.peso_bagagem)) p.push('Peso de bagagem não informado');

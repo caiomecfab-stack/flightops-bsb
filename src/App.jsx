@@ -4,7 +4,7 @@ import {
   BarChart3, Database, PlusCircle, UserCheck, Plane, Printer, Users, ChevronLeft,
   Menu, LogOut, Filter, PieChart, Pencil, Trash2, CalendarDays, Zap,
   ShieldCheck, KeyRound, UserPlus, RotateCcw, FileText, AlertTriangle, Eye, EyeOff, Clock, ChevronDown,
-  Package, ArrowDownToLine, ArrowUpFromLine, Link2, X
+  Package, ArrowDownToLine, ArrowUpFromLine, Link2, X, LineChart
 } from 'lucide-react';
 import { supabase, supabaseConfigurado } from './supabase.js';
 
@@ -3196,8 +3196,8 @@ const INDICADORES = [
   { id: 'manifestos', rotulo: 'Manifestos de carga (recebidos + expedidos)', unidade: '', fonte: 'carga' },
   { id: 'peso', rotulo: 'Peso de carga movimentado', unidade: 't', fonte: 'carga' }
 ];
-const COR_ANO_A = '#7b8794';
-const COR_ANO_B = '#38bdf8';
+const COR_ANO_A = '#8b97a8';
+const COR_ANO_B = '#0284c7';
 
 // Valor muito acima do normal do ano (mais de 4× a mediana) fica destacado para conferência
 const valorSuspeito = (valor, serie) => {
@@ -3207,79 +3207,247 @@ const valorSuspeito = (valor, serie) => {
   return valor > mediana * 4;
 };
 
+// Escala "redonda" para o eixo (0, 50, 100, 150…)
+const escalaEixo = (maximo) => {
+  if (!(maximo > 0)) return { topo: 1, passo: 0.25 };
+  const bruto = maximo / 4;
+  const pot = 10 ** Math.floor(Math.log10(bruto));
+  const passo = [1, 2, 2.5, 5, 10].map((m) => m * pot).find((p) => p >= bruto);
+  return { topo: passo * Math.ceil(maximo / passo), passo };
+};
+
+const acumular = (s) => s.reduce((acc, v, i) => [...acc, (acc[i - 1] || 0) + v], []);
+
+function BotaoSeg({ ativo, onClick, children, titulo }) {
+  return (
+    <button
+      type="button"
+      title={titulo}
+      onClick={onClick}
+      className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[10px] font-bold uppercase transition ${
+        ativo ? 'bg-sky-900/60 text-sky-100' : 'text-slate-400 hover:text-slate-200'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
 function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = false }) {
   const ref = useRef(null);
   const [largura, setLargura] = useState(720);
+  const [tipo, setTipo] = useState('barras');
+  const [acumulado, setAcumulado] = useState(false);
+  const [ocultos, setOcultos] = useState([]);
+  const [foco, setFoco] = useState(null);
+  const [montado, setMontado] = useState(claro);
   useEffect(() => {
     if (!ref.current) return undefined;
-    const ro = new ResizeObserver(([e]) => setLargura(Math.max(320, Math.floor(e.contentRect.width))));
+    const ro = new ResizeObserver(([e]) => setLargura(Math.max(300, Math.floor(e.contentRect.width))));
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, []);
-  const H = 260, pl = 46, pb = 26, pt = 18;
-  const max = Math.max(1, ...serieA, ...serieB) * 1.12;
-  const passo = (largura - pl - 6) / 12;
-  const bw = Math.max(5, Math.min(22, passo * 0.34));
-  const y = (v) => pt + (H - pt - pb) * (1 - v / max);
-  const fmt = (v) => fmtNum(v, unidade === 't' ? 1 : 0);
+  useEffect(() => {
+    if (claro) return undefined;
+    setMontado(false);
+    const t = requestAnimationFrame(() => requestAnimationFrame(() => setMontado(true)));
+    return () => cancelAnimationFrame(t);
+  }, [claro, tipo, acumulado, anoA, anoB]);
+
+  const casas = unidade === 't' ? 1 : 0;
+  const fmt = (v) => fmtNum(v, casas);
+  const comUn = (v) => `${fmt(v)}${unidade ? ` ${unidade}` : ''}`;
+  const sA = acumulado ? acumular(serieA) : serieA;
+  const sB = acumulado ? acumular(serieB) : serieB;
+  const verA = !ocultos.includes('A');
+  const verB = !ocultos.includes('B');
   const totA = serieA.reduce((a, b) => a + b, 0);
   const totB = serieB.reduce((a, b) => a + b, 0);
   const varPct = totA ? ((totB - totA) / totA) * 100 : null;
-  const corGrade = claro ? '#cbd5e1' : 'rgba(100,116,139,0.35)';
-  const corTexto = claro ? '#334155' : '#94a3b8';
-  const corValor = claro ? '#0f172a' : '#e2e8f0';
-  return (
-    <div className={claro ? 'break-inside-avoid rounded-xl border border-slate-300 p-4' : `${C.painel} space-y-3 p-5`}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className={claro ? 'text-sm font-extrabold uppercase text-slate-900' : C.titulo}>
-          {!claro && <BarChart3 size={14} />} {titulo} — {anoA} × {anoB}
+  const mesesB = serieB.filter((v) => v > 0);
+  const mediaB = mesesB.length ? totB / mesesB.length : 0;
+  const melhor = mesesB.length ? serieB.indexOf(Math.max(...serieB)) : -1;
+
+  const H = claro ? 240 : 300;
+  const pl = 48, pr = 12, pt = 22, pb = 30;
+  const visiveis = [...(verA ? sA : []), ...(verB ? sB : []), 0];
+  const { topo, passo: passoEixo } = escalaEixo(Math.max(...visiveis));
+  const passo = (largura - pl - pr) / 12;
+  const bw = Math.max(5, Math.min(24, passo * 0.32));
+  const y = (v) => pt + (H - pt - pb) * (1 - v / topo);
+  const xc = (i) => pl + passo * i + passo / 2;
+  const marcas = [];
+  for (let v = 0; v <= topo + 1e-9; v += passoEixo) marcas.push(v);
+
+  const linha = (s) => s.map((v, i) => `${i ? 'L' : 'M'}${xc(i)},${y(v)}`).join(' ');
+  const area = (s) => `${linha(s)} L${xc(11)},${y(0)} L${xc(0)},${y(0)} Z`;
+  const gradId = `grad-${titulo.replace(/\W/g, '')}`;
+  const anim = (atraso) => ({
+    transformBox: 'fill-box',
+    transformOrigin: 'bottom',
+    transform: montado ? 'scaleY(1)' : 'scaleY(0)',
+    transition: claro ? 'none' : `transform 600ms cubic-bezier(.2,.8,.2,1) ${atraso}ms, opacity 150ms`
+  });
+
+  const moverFoco = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const i = Math.floor((e.clientX - r.left - pl) / passo);
+    setFoco(i >= 0 && i < 12 ? i : null);
+  };
+  const alternar = (s) => setOcultos((o) => (o.includes(s) ? o.filter((x) => x !== s) : [...o, s]));
+
+  const dica = foco !== null && (() => {
+    const a = sA[foco] || 0;
+    const b = sB[foco] || 0;
+    const dif = b - a;
+    const pct = a ? (dif / a) * 100 : null;
+    const esquerda = Math.min(Math.max(xc(foco), 90), largura - 90);
+    return (
+      <div
+        className="pointer-events-none absolute z-10 w-44 -translate-x-1/2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-700 shadow-xl"
+        style={{ left: esquerda, top: 4 }}
+      >
+        <div className="mb-1 font-bold uppercase text-slate-900">{MESES_CURTOS[foco]}{acumulado ? ' (acumulado)' : ''}</div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm" style={{ background: COR_ANO_A }} />{anoA}</span>
+          <b className="font-mono text-slate-900">{comUn(a)}</b>
         </div>
-        <div className={`flex flex-wrap gap-4 font-mono text-[11px] uppercase ${claro ? 'text-slate-600' : 'text-slate-400'}`}>
-          <span>{anoA}: <b className={claro ? 'text-slate-900' : 'text-slate-100'}>{fmt(totA)}{unidade ? ` ${unidade}` : ''}</b></span>
-          <span>{anoB}: <b className={claro ? 'text-slate-900' : 'text-sky-300'}>{fmt(totB)}{unidade ? ` ${unidade}` : ''}</b></span>
-          {varPct !== null && (
-            <span className={varPct >= 0 ? (claro ? 'text-emerald-700' : 'text-emerald-400') : claro ? 'text-rose-700' : 'text-rose-400'}>
-              {varPct >= 0 ? '+' : ''}{fmtNum(varPct, 1)}%
-            </span>
-          )}
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm" style={{ background: COR_ANO_B }} />{anoB}</span>
+          <b className="font-mono text-slate-900">{comUn(b)}</b>
+        </div>
+        <div className={`mt-1 border-t border-slate-100 pt-1 font-mono ${dif >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+          {dif >= 0 ? '▲ +' : '▼ '}{fmt(dif)}{pct !== null ? ` (${dif >= 0 ? '+' : ''}${fmtNum(pct, 1)}%)` : ''}
         </div>
       </div>
-      <div ref={ref} className="w-full">
-        <svg width={largura} height={H} viewBox={`0 0 ${largura} ${H}`} role="img" aria-label={`${titulo} ${anoA} e ${anoB}`}>
-          {[0, 1, 2, 3, 4].map((k) => {
-            const v = (max / 4) * k;
+    );
+  })();
+
+  const cartao = (rotulo, valor, cor) => (
+    <div className="min-w-[110px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+      <div className="text-[9px] font-bold uppercase tracking-wide text-slate-500">{rotulo}</div>
+      <div className={`font-mono text-base font-bold ${cor || 'text-slate-900'}`}>{valor}</div>
+    </div>
+  );
+
+  const grafico = (
+    <div className={claro ? '' : 'rounded-xl bg-white p-4 text-slate-900'}>
+      <div className="mb-3 flex flex-wrap gap-2">
+        {cartao(`Total ${anoA}`, comUn(totA))}
+        {cartao(`Total ${anoB}`, comUn(totB), 'text-sky-700')}
+        {varPct !== null && cartao('Variação', `${varPct >= 0 ? '+' : ''}${fmtNum(varPct, 1)}%`, varPct >= 0 ? 'text-emerald-700' : 'text-rose-700')}
+        {cartao(`Média mensal ${anoB}`, comUn(mediaB))}
+        {melhor >= 0 && cartao(`Maior mês ${anoB}`, `${MESES_CURTOS[melhor]} · ${fmt(serieB[melhor])}`)}
+      </div>
+      <div ref={ref} className="relative w-full">
+        {!claro && dica}
+        <svg
+          width={largura}
+          height={H}
+          viewBox={`0 0 ${largura} ${H}`}
+          role="img"
+          aria-label={`${titulo} ${anoA} e ${anoB}`}
+          onPointerMove={claro ? undefined : moverFoco}
+          onPointerLeave={() => setFoco(null)}
+          style={{ touchAction: 'pan-y' }}
+        >
+          <defs>
+            <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor={COR_ANO_B} stopOpacity="0.25" />
+              <stop offset="100%" stopColor={COR_ANO_B} stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {foco !== null && (
+            <rect x={pl + passo * foco + 2} y={pt - 6} width={passo - 4} height={H - pt - pb + 6} rx="6" fill="#f1f5f9" />
+          )}
+          {marcas.map((v) => (
+            <g key={v}>
+              <line x1={pl} x2={largura - pr} y1={y(v)} y2={y(v)} stroke={v === 0 ? '#94a3b8' : '#e2e8f0'} />
+              <text x={pl - 8} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#64748b" fontFamily="ui-monospace, monospace">{fmt(v)}</text>
+            </g>
+          ))}
+          {tipo === 'barras' ? MESES_CURTOS.map((m, i) => {
+            const a = sA[i] || 0;
+            const b = sB[i] || 0;
+            const apagado = foco !== null && foco !== i;
             return (
-              <g key={k}>
-                <line x1={pl} x2={largura - 4} y1={y(v)} y2={y(v)} stroke={corGrade} />
-                <text x={pl - 6} y={y(v) + 3} textAnchor="end" fontSize="10" fill={corTexto} fontFamily="ui-monospace, monospace">{fmt(v)}</text>
-              </g>
-            );
-          })}
-          {MESES_CURTOS.map((m, i) => {
-            const x = pl + passo * i + passo / 2;
-            const a = serieA[i] || 0;
-            const b = serieB[i] || 0;
-            return (
-              <g key={m}>
-                <rect x={x - bw - 1} y={y(a)} width={bw} height={Math.max(0, y(0) - y(a))} rx="3" fill={COR_ANO_A}>
-                  <title>{`${m}/${anoA}: ${fmt(a)}`}</title>
-                </rect>
-                <rect x={x + 1} y={y(b)} width={bw} height={Math.max(0, y(0) - y(b))} rx="3" fill={COR_ANO_B}>
-                  <title>{`${m}/${anoB}: ${fmt(b)}`}</title>
-                </rect>
-                {passo > 40 && b > 0 && (
-                  <text x={x + 1 + bw / 2} y={y(b) - 4} textAnchor="middle" fontSize="9" fill={corValor} fontFamily="ui-monospace, monospace">{fmt(b)}</text>
+              <g key={m} style={{ opacity: apagado ? 0.45 : 1, transition: 'opacity 150ms' }}>
+                {verA && <rect x={xc(i) - bw - 1} y={y(a)} width={bw} height={Math.max(0, y(0) - y(a))} rx="4" fill={COR_ANO_A} style={anim(i * 25)} />}
+                {verB && <rect x={verA ? xc(i) + 1 : xc(i) - bw / 2} y={y(b)} width={bw} height={Math.max(0, y(0) - y(b))} rx="4" fill={COR_ANO_B} style={anim(i * 25 + 60)} />}
+                {verB && !acumulado && passo > 44 && b > 0 && (
+                  <text x={(verA ? xc(i) + 1 : xc(i) - bw / 2) + bw / 2} y={y(b) - 5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0f172a" fontFamily="ui-monospace, monospace"
+                    style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 300ms 500ms' }}>{fmt(b)}</text>
                 )}
-                <text x={x} y={H - 8} textAnchor="middle" fontSize="10" fill={corTexto} fontFamily="ui-monospace, monospace">{m}</text>
               </g>
             );
-          })}
+          }) : (
+            <g style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 500ms' }}>
+              {verB && <path d={area(sB)} fill={`url(#${gradId})`} />}
+              {verA && <path d={linha(sA)} fill="none" stroke={COR_ANO_A} strokeWidth="2" strokeDasharray="5 4" strokeLinejoin="round" />}
+              {verB && <path d={linha(sB)} fill="none" stroke={COR_ANO_B} strokeWidth="2.5" strokeLinejoin="round" />}
+              {MESES_CURTOS.map((m, i) => (
+                <g key={m}>
+                  {verA && <circle cx={xc(i)} cy={y(sA[i] || 0)} r={foco === i ? 5.5 : 4} fill="#fff" stroke={COR_ANO_A} strokeWidth="2" />}
+                  {verB && <circle cx={xc(i)} cy={y(sB[i] || 0)} r={foco === i ? 6 : 4.5} fill={COR_ANO_B} stroke="#fff" strokeWidth="2" />}
+                </g>
+              ))}
+            </g>
+          )}
+          {!acumulado && verB && mediaB > 0 && (
+            <g>
+              <line x1={pl} x2={largura - pr} y1={y(mediaB)} y2={y(mediaB)} stroke="#0369a1" strokeDasharray="2 4" strokeWidth="1.5" opacity="0.7" />
+              <text x={largura - pr} y={y(mediaB) - 4} textAnchor="end" fontSize="9" fontWeight="700" fill="#0369a1" fontFamily="ui-monospace, monospace" stroke="#fff" strokeWidth="3" paintOrder="stroke">
+                MÉDIA {anoB}: {fmt(mediaB)}
+              </text>
+            </g>
+          )}
+          {MESES_CURTOS.map((m, i) => (
+            <text key={m} x={xc(i)} y={H - 10} textAnchor="middle" fontSize="10" fontWeight={foco === i ? 700 : 400} fill={foco === i ? '#0f172a' : '#64748b'} fontFamily="ui-monospace, monospace">{m}</text>
+          ))}
         </svg>
       </div>
-      <div className={`flex flex-wrap gap-4 text-[11px] uppercase ${claro ? 'text-slate-600' : 'text-slate-400'}`}>
-        <span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm" style={{ background: COR_ANO_A }} /> {anoA}</span>
-        <span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm" style={{ background: COR_ANO_B }} /> {anoB}</span>
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] uppercase text-slate-600">
+        {[['A', anoA, COR_ANO_A, verA], ['B', anoB, COR_ANO_B, verB]].map(([k, ano, cor, ver]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => !claro && alternar(k)}
+            title={claro ? undefined : 'Clique para mostrar / esconder'}
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition ${ver ? 'border-slate-300 text-slate-700' : 'border-dashed border-slate-300 text-slate-400 line-through'}`}
+          >
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: ver ? cor : '#cbd5e1' }} /> {ano}
+          </button>
+        ))}
       </div>
+    </div>
+  );
+
+  if (claro) {
+    return (
+      <div className="break-inside-avoid rounded-xl border border-slate-300 p-4">
+        <div className="mb-3 text-sm font-extrabold uppercase text-slate-900">{titulo} — {anoA} × {anoB}</div>
+        {grafico}
+      </div>
+    );
+  }
+  return (
+    <div className={`${C.painel} space-y-3 p-5`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className={C.titulo}>
+          <BarChart3 size={14} /> {titulo} — {anoA} × {anoB}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
+            <BotaoSeg ativo={tipo === 'barras'} onClick={() => setTipo('barras')} titulo="Barras"><BarChart3 size={12} /> Barras</BotaoSeg>
+            <BotaoSeg ativo={tipo === 'linhas'} onClick={() => setTipo('linhas')} titulo="Linhas"><LineChart size={12} /> Linhas</BotaoSeg>
+          </div>
+          <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
+            <BotaoSeg ativo={!acumulado} onClick={() => setAcumulado(false)} titulo="Valor de cada mês">Mensal</BotaoSeg>
+            <BotaoSeg ativo={acumulado} onClick={() => setAcumulado(true)} titulo="Soma do ano até o mês">Acumulado</BotaoSeg>
+          </div>
+        </div>
+      </div>
+      {grafico}
     </div>
   );
 }

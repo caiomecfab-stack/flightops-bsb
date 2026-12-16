@@ -4,7 +4,7 @@ import {
   BarChart3, Database, PlusCircle, UserCheck, Plane, Printer, Users, ChevronLeft,
   Menu, LogOut, Filter, PieChart, Pencil, Trash2, CalendarDays, Zap,
   ShieldCheck, KeyRound, UserPlus, RotateCcw, FileText, AlertTriangle, Eye, EyeOff, Clock, ChevronDown,
-  Package, ArrowDownToLine, ArrowUpFromLine, Link2, X, LineChart, Copy, Download
+  Package, ArrowDownToLine, ArrowUpFromLine, Link2, X, LineChart, Copy, Download, TrendingUp, Maximize2
 } from 'lucide-react';
 import { supabase, supabaseConfigurado } from './supabase.js';
 
@@ -3226,8 +3226,8 @@ const contarMissoesCarga = (lista) =>
 // Gera um PNG do gráfico (título + gráfico + legenda), sem os cartões de totais
 const pngDoGrafico = (svgEl, titulo, legenda) =>
   new Promise((resolve, reject) => {
-    const w = Number(svgEl.getAttribute('width'));
-    const h = Number(svgEl.getAttribute('height'));
+    const w = svgEl.viewBox.baseVal.width || Number(svgEl.getAttribute('data-largura'));
+    const h = svgEl.viewBox.baseVal.height || Number(svgEl.getAttribute('height'));
     const topo = 44, rodape = 36, escala = 2;
     const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
     let lx = 16;
@@ -3277,34 +3277,125 @@ function BotaoSeg({ ativo, onClick, children, titulo }) {
   );
 }
 
-function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = false }) {
+// Número que "conta" até o valor final (efeito nos cartões)
+function useContagem(alvo, ligado = true) {
+  const [v, setV] = useState(ligado ? 0 : alvo);
+  const ant = useRef(0);
+  useEffect(() => {
+    if (!ligado) {
+      setV(alvo);
+      return undefined;
+    }
+    const de = ant.current;
+    const t0 = performance.now();
+    let id;
+    const passo = (t) => {
+      const k = Math.min(1, (t - t0) / 700);
+      const e = 1 - (1 - k) ** 3;
+      setV(de + (alvo - de) * e);
+      if (k < 1) id = requestAnimationFrame(passo);
+      else ant.current = alvo;
+    };
+    id = requestAnimationFrame(passo);
+    return () => cancelAnimationFrame(id);
+  }, [alvo, ligado]);
+  return v;
+}
+
+// Curva suave que não "passa" dos pontos (monotônica)
+const curvaSuave = (pts) => {
+  if (pts.length < 2) return '';
+  const n = pts.length;
+  const dx = [], m = [], t = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = pts[i + 1][0] - pts[i][0];
+    m[i] = (pts[i + 1][1] - pts[i][1]) / dx[i];
+  }
+  t[0] = m[0];
+  t[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    d += ` C${pts[i][0] + h},${pts[i][1] + t[i] * h} ${pts[i + 1][0] - h},${pts[i + 1][1] - t[i + 1] * h} ${pts[i + 1][0]},${pts[i + 1][1]}`;
+  }
+  return d;
+};
+
+// Barra com cantos arredondados só em cima (ou embaixo, se negativa)
+const caminhoBarra = (x, y0, w, y1) => {
+  const h = Math.abs(y1 - y0);
+  if (h < 0.5) return '';
+  const r = Math.min(5, w / 2, h);
+  if (y1 < y0) return `M${x},${y0} V${y1 + r} Q${x},${y1} ${x + r},${y1} H${x + w - r} Q${x + w},${y1} ${x + w},${y1 + r} V${y0} Z`;
+  return `M${x},${y0} V${y1 - r} Q${x},${y1} ${x + r},${y1} H${x + w - r} Q${x + w},${y1} ${x + w},${y1 - r} V${y0} Z`;
+};
+
+function Sparkline({ serie, cor }) {
+  const max = Math.max(1, ...serie);
+  const pts = serie.map((v, i) => [2 + (i * 76) / 11, 22 - (v / max) * 18]);
+  return (
+    <svg width="80" height="24" className="shrink-0">
+      <path d={`${curvaSuave(pts)} L78,24 L2,24 Z`} fill={cor} opacity="0.12" />
+      <path d={curvaSuave(pts)} fill="none" stroke={cor} strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function CartaoKpi({ rotulo, valor, casas = 0, sufixo = '', prefixo = '', cor = 'text-slate-900', extra, animar }) {
+  const v = useContagem(valor, animar);
+  return (
+    <div className="group relative min-w-[130px] flex-1 overflow-hidden rounded-xl border border-slate-200 bg-gradient-to-br from-white to-slate-50 px-3.5 py-2.5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md">
+      <div className="text-[9px] font-bold uppercase tracking-wider text-slate-500">{rotulo}</div>
+      <div className="flex items-end justify-between gap-2">
+        <div className={`font-mono text-lg font-bold leading-tight ${cor}`}>
+          {prefixo}{fmtNum(v, casas)}{sufixo}
+        </div>
+        {extra}
+      </div>
+    </div>
+  );
+}
+
+function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = false, ampliado = false, onFechar }) {
   const ref = useRef(null);
+  const svgRef = useRef(null);
   const [largura, setLargura] = useState(720);
   const [tipo, setTipo] = useState('barras');
   const [acumulado, setAcumulado] = useState(false);
   const [ocultos, setOcultos] = useState([]);
   const [foco, setFoco] = useState(null);
+  const [fixo, setFixo] = useState(null);
   const [montado, setMontado] = useState(claro);
-  const svgRef = useRef(null);
   const [copia, setCopia] = useState('');
+  const [grande, setGrande] = useState(false);
   useEffect(() => {
     if (!ref.current) return undefined;
     const ro = new ResizeObserver(([e]) => setLargura(Math.max(300, Math.floor(e.contentRect.width))));
     ro.observe(ref.current);
     return () => ro.disconnect();
   }, []);
+  const chaveDados = `${serieA.join()}|${serieB.join()}`;
   useEffect(() => {
     if (claro) return undefined;
     setMontado(false);
     const t = requestAnimationFrame(() => requestAnimationFrame(() => setMontado(true)));
     return () => cancelAnimationFrame(t);
-  }, [claro, tipo, acumulado, anoA, anoB]);
+  }, [claro, tipo, acumulado, anoA, anoB, chaveDados]);
+  useEffect(() => {
+    if (!ampliado) return undefined;
+    const esc = (e) => e.key === 'Escape' && onFechar && onFechar();
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [ampliado, onFechar]);
 
+  const ativo = foco !== null ? foco : fixo;
   const casas = unidade === 't' ? 1 : 0;
   const fmt = (v) => fmtNum(v, casas);
   const comUn = (v) => `${fmt(v)}${unidade ? ` ${unidade}` : ''}`;
   const sA = acumulado ? acumular(serieA) : serieA;
   const sB = acumulado ? acumular(serieB) : serieB;
+  const dif = sB.map((b, i) => b - (sA[i] || 0));
   const verA = !ocultos.includes('A');
   const verB = !ocultos.includes('B');
   const totA = serieA.reduce((a, b) => a + b, 0);
@@ -3314,40 +3405,67 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
   const mediaB = mesesB.length ? totB / mesesB.length : 0;
   const melhor = mesesB.length ? serieB.indexOf(Math.max(...serieB)) : -1;
 
-  const H = claro ? 240 : 300;
-  const pl = 48, pr = 12, pt = 22, pb = 30;
-  const visiveis = [...(verA ? sA : []), ...(verB ? sB : []), 0];
-  const { topo, passo: passoEixo } = escalaEixo(Math.max(...visiveis));
+  const H = claro ? 250 : ampliado ? Math.max(380, Math.min(560, (typeof window !== 'undefined' ? window.innerHeight : 800) - 330)) : 320;
+  const pl = 50, pr = 14, pt = 26, pb = 32;
   const passo = (largura - pl - pr) / 12;
-  const bw = Math.max(5, Math.min(24, passo * 0.32));
-  const y = (v) => pt + (H - pt - pb) * (1 - v / topo);
   const xc = (i) => pl + passo * i + passo / 2;
-  const marcas = [];
-  for (let v = 0; v <= topo + 1e-9; v += passoEixo) marcas.push(v);
 
-  const linha = (s) => s.map((v, i) => `${i ? 'L' : 'M'}${xc(i)},${y(v)}`).join(' ');
-  const area = (s) => `${linha(s)} L${xc(11)},${y(0)} L${xc(0)},${y(0)} Z`;
-  const gradId = `grad-${titulo.replace(/\W/g, '')}`;
-  const anim = (atraso) => ({
+  // Escala: normal (0..topo) ou diferença (-lim..+lim)
+  let y, marcas;
+  if (tipo === 'diferenca') {
+    const lim = escalaEixo(Math.max(1, ...dif.map(Math.abs)) * 1.15);
+    const yy = (v) => pt + (H - pt - pb) * (0.5 - v / (2 * lim.topo));
+    y = yy;
+    marcas = [];
+    for (let v = -lim.topo; v <= lim.topo + 1e-9; v += lim.passo) marcas.push(v);
+  } else {
+    const visiveis = [...(verA ? sA : []), ...(verB ? sB : []), 0];
+    const esc = escalaEixo(Math.max(...visiveis));
+    y = (v) => pt + (H - pt - pb) * (1 - v / esc.topo);
+    marcas = [];
+    for (let v = 0; v <= esc.topo + 1e-9; v += esc.passo) marcas.push(v);
+  }
+  const bw = Math.max(6, Math.min(26, passo * (verA && verB ? 0.33 : 0.5)));
+  const uid = `${titulo.replace(/\W/g, '')}${ampliado ? 'g' : ''}${claro ? 'c' : ''}`;
+  const pontos = (s) => s.map((v, i) => [xc(i), y(v)]);
+
+  const anim = (atraso, origem = 'bottom') => ({
     transformBox: 'fill-box',
-    transformOrigin: 'bottom',
+    transformOrigin: origem,
     transform: montado ? 'scaleY(1)' : 'scaleY(0)',
-    transition: claro ? 'none' : `transform 600ms cubic-bezier(.2,.8,.2,1) ${atraso}ms, opacity 150ms`
+    transition: claro ? 'none' : `transform 700ms cubic-bezier(.34,1.3,.5,1) ${atraso}ms`
   });
 
   const moverFoco = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const i = Math.floor((e.clientX - r.left - pl) / passo);
+    const i = Math.floor(((e.clientX - r.left) * (largura / r.width) - pl) / passo);
     setFoco(i >= 0 && i < 12 ? i : null);
   };
-  const tituloPng = `${titulo} — ${anoA} × ${anoB}${acumulado ? ' (acumulado)' : ''}`;
-  const legendaPng = [[anoA, COR_ANO_A, verA], [anoB, COR_ANO_B, verB]].filter((l) => l[2]).map(([a, c]) => [String(a), c]);
+  const teclado = (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const atual = ativo === null ? (e.key === 'ArrowRight' ? -1 : 12) : ativo;
+      setFixo(Math.min(11, Math.max(0, atual + (e.key === 'ArrowRight' ? 1 : -1))));
+    }
+    if (e.key === 'Escape') setFixo(null);
+  };
+  const alternar = (s) => setOcultos((o) => (o.includes(s) ? o.filter((x) => x !== s) : [...o, s]));
+
+  const tituloPng = `${titulo} — ${anoA} × ${anoB}${acumulado ? ' (acumulado)' : ''}${tipo === 'diferenca' ? ' (diferença)' : ''}`;
+  const legendaPng = tipo === 'diferenca'
+    ? [[`Aumento ${anoB} × ${anoA}`, '#10b981'], ['Queda', '#f43f5e']]
+    : [[anoA, COR_ANO_A, verA], [anoB, COR_ANO_B, verB]].filter((l) => l[2]).map(([a, c]) => [String(a), c]);
   const avisar = (t) => {
     setCopia(t);
     setTimeout(() => setCopia(''), 2500);
   };
-  const copiar = async () => {
+  const semFoco = () => {
     setFoco(null);
+    setFixo(null);
+  };
+  const copiar = async () => {
+    semFoco();
+    await new Promise((r) => setTimeout(r, 30));
     const blob = pngDoGrafico(svgRef.current, tituloPng, legendaPng);
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
@@ -3358,134 +3476,238 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
     }
   };
   const baixar = async () => {
-    setFoco(null);
+    semFoco();
+    await new Promise((r) => setTimeout(r, 30));
     baixarBlob(await pngDoGrafico(svgRef.current, tituloPng, legendaPng), `${tituloPng}.png`);
   };
-  const alternar = (s) => setOcultos((o) => (o.includes(s) ? o.filter((x) => x !== s) : [...o, s]));
 
-  const dica = foco !== null && (() => {
-    const a = sA[foco] || 0;
-    const b = sB[foco] || 0;
-    const dif = b - a;
-    const pct = a ? (dif / a) * 100 : null;
-    const esquerda = Math.min(Math.max(xc(foco), 90), largura - 90);
+  const dica = ativo !== null && !claro && (() => {
+    const a = sA[ativo] || 0;
+    const b = sB[ativo] || 0;
+    const d = b - a;
+    const pct = a ? (d / a) * 100 : null;
+    const maior = Math.max(a, b, 1);
+    const esquerda = Math.min(Math.max(xc(ativo) * (ref.current ? ref.current.clientWidth / largura : 1), 104), (ref.current ? ref.current.clientWidth : largura) - 104);
     return (
       <div
-        className="pointer-events-none absolute z-10 w-44 -translate-x-1/2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-700 shadow-xl"
-        style={{ left: esquerda, top: 4 }}
+        className="pointer-events-none absolute z-10 w-52 -translate-x-1/2 rounded-2xl border border-white/60 bg-white/85 px-3.5 py-3 text-[11px] text-slate-700 shadow-2xl ring-1 ring-slate-900/5 backdrop-blur-md"
+        style={{ left: esquerda, top: 2, transition: 'left 160ms cubic-bezier(.2,.8,.2,1)' }}
       >
-        <div className="mb-1 font-bold uppercase text-slate-900">{MESES_CURTOS[foco]}{acumulado ? ' (acumulado)' : ''}</div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm" style={{ background: COR_ANO_A }} />{anoA}</span>
-          <b className="font-mono text-slate-900">{comUn(a)}</b>
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-900">{MESES_CURTOS[ativo]}</span>
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold uppercase text-slate-500">{acumulado ? 'Acumulado' : 'No mês'}</span>
         </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm" style={{ background: COR_ANO_B }} />{anoB}</span>
-          <b className="font-mono text-slate-900">{comUn(b)}</b>
+        {[[anoA, a, COR_ANO_A], [anoB, b, COR_ANO_B]].map(([ano, v, cor]) => (
+          <div key={ano} className="mb-1.5">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: cor }} />{ano}</span>
+              <b className="font-mono text-slate-900">{comUn(v)}</b>
+            </div>
+            <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
+              <div className="h-full rounded-full" style={{ width: `${(v / maior) * 100}%`, background: cor, transition: 'width 300ms' }} />
+            </div>
+          </div>
+        ))}
+        <div className={`mt-2 flex items-center justify-between rounded-lg px-2 py-1 font-mono font-bold ${d >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+          <span>{d >= 0 ? '▲' : '▼'} {d >= 0 ? '+' : ''}{fmt(d)}</span>
+          {pct !== null && <span>{d >= 0 ? '+' : ''}{fmtNum(pct, 1)}%</span>}
         </div>
-        <div className={`mt-1 border-t border-slate-100 pt-1 font-mono ${dif >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-          {dif >= 0 ? '▲ +' : '▼ '}{fmt(dif)}{pct !== null ? ` (${dif >= 0 ? '+' : ''}${fmtNum(pct, 1)}%)` : ''}
-        </div>
+        {fixo === null && <div className="mt-1.5 text-center text-[9px] uppercase text-slate-400">Clique para fixar · ← → navegam</div>}
       </div>
     );
   })();
 
-  const cartao = (rotulo, valor, cor) => (
-    <div className="min-w-[110px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-      <div className="text-[9px] font-bold uppercase tracking-wide text-slate-500">{rotulo}</div>
-      <div className={`font-mono text-base font-bold ${cor || 'text-slate-900'}`}>{valor}</div>
-    </div>
+  const corpoBarras = MESES_CURTOS.map((m, i) => {
+    const a = sA[i] || 0;
+    const b = sB[i] || 0;
+    const apagado = ativo !== null && ativo !== i;
+    const xa = verB ? xc(i) - bw - 1.5 : xc(i) - bw / 2;
+    const xb = verA ? xc(i) + 1.5 : xc(i) - bw / 2;
+    return (
+      <g key={m} style={{ opacity: apagado ? 0.35 : 1, transition: 'opacity 200ms' }}>
+        {verA && <path d={caminhoBarra(xa, y(0), bw, y(a))} fill={`url(#gA${uid})`} style={anim(i * 30)} />}
+        {verB && <path d={caminhoBarra(xb, y(0), bw, y(b))} fill={`url(#gB${uid})`} filter={ativo === i ? `url(#br${uid})` : undefined} style={anim(i * 30 + 80)} />}
+        {verB && !acumulado && passo > 44 && b > 0 && (
+          <text x={xb + bw / 2} y={y(b) - 6} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#0f172a" fontFamily="ui-monospace, monospace"
+            style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : `opacity 300ms ${500 + i * 30}ms` }}>{fmt(b)}</text>
+        )}
+      </g>
+    );
+  });
+
+  const corpoLinhas = (
+    <g>
+      {verB && <path d={`${curvaSuave(pontos(sB))} L${xc(11)},${y(0)} L${xc(0)},${y(0)} Z`} fill={`url(#ar${uid})`} style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 800ms 300ms' }} />}
+      {verA && (
+        <path d={curvaSuave(pontos(sA))} fill="none" stroke={COR_ANO_A} strokeWidth="2" strokeDasharray="6 5" strokeLinecap="round"
+          pathLength="1000" style={{ strokeDashoffset: 0, opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 600ms' }} />
+      )}
+      {verB && (
+        <>
+          {!claro && <path d={curvaSuave(pontos(sB))} fill="none" stroke={COR_ANO_B} strokeWidth="7" opacity="0.18" filter={`url(#bl${uid})`} />}
+          <path d={curvaSuave(pontos(sB))} fill="none" stroke={COR_ANO_B} strokeWidth="2.75" strokeLinecap="round" pathLength="1000"
+            style={{ strokeDasharray: 1000, strokeDashoffset: montado ? 0 : 1000, transition: claro ? 'none' : 'stroke-dashoffset 1100ms cubic-bezier(.4,0,.2,1)' }} />
+        </>
+      )}
+      {MESES_CURTOS.map((m, i) => (
+        <g key={m} style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : `opacity 300ms ${400 + i * 50}ms` }}>
+          {verA && <circle cx={xc(i)} cy={y(sA[i] || 0)} r={ativo === i ? 5.5 : 3.5} fill="#fff" stroke={COR_ANO_A} strokeWidth="2" />}
+          {verB && ativo === i && <circle cx={xc(i)} cy={y(sB[i] || 0)} r="11" fill={COR_ANO_B} opacity="0.15" />}
+          {verB && <circle cx={xc(i)} cy={y(sB[i] || 0)} r={ativo === i ? 6.5 : 4.5} fill={COR_ANO_B} stroke="#fff" strokeWidth="2.5" />}
+        </g>
+      ))}
+    </g>
   );
 
+  const corpoDiferenca = MESES_CURTOS.map((m, i) => {
+    const d = dif[i];
+    const a = sA[i] || 0;
+    const pct = a ? (d / a) * 100 : null;
+    const w = Math.max(8, Math.min(34, passo * 0.5));
+    const apagado = ativo !== null && ativo !== i;
+    return (
+      <g key={m} style={{ opacity: apagado ? 0.35 : 1, transition: 'opacity 200ms' }}>
+        <path d={caminhoBarra(xc(i) - w / 2, y(0), w, y(d))} fill={d >= 0 ? `url(#gP${uid})` : `url(#gN${uid})`} style={anim(i * 30, d >= 0 ? 'bottom' : 'top')} />
+        {passo > 40 && d !== 0 && (
+          <text x={xc(i)} y={d >= 0 ? y(d) - 6 : y(d) + 13} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#0f172a" fontFamily="ui-monospace, monospace"
+            style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : `opacity 300ms ${500 + i * 30}ms` }}>
+            {d > 0 ? '+' : ''}{fmt(d)}{pct !== null && passo > 80 ? ` (${fmtNum(pct, 0)}%)` : ''}
+          </text>
+        )}
+      </g>
+    );
+  });
+
   const grafico = (
-    <div className={claro ? '' : 'rounded-xl bg-white p-4 text-slate-900'}>
-      <div className="mb-3 flex flex-wrap gap-2">
-        {cartao(`Total ${anoA}`, comUn(totA))}
-        {cartao(`Total ${anoB}`, comUn(totB), 'text-sky-700')}
-        {varPct !== null && cartao('Variação', `${varPct >= 0 ? '+' : ''}${fmtNum(varPct, 1)}%`, varPct >= 0 ? 'text-emerald-700' : 'text-rose-700')}
-        {cartao(`Média mensal ${anoB}`, comUn(mediaB))}
-        {melhor >= 0 && cartao(`Maior mês ${anoB}`, `${MESES_CURTOS[melhor]} · ${fmt(serieB[melhor])}`)}
+    <div className={claro ? '' : 'rounded-2xl bg-white p-4 text-slate-900 shadow-[inset_0_0_0_1px_rgba(15,23,42,0.06)] sm:p-5'}>
+      <div className="mb-4 flex flex-wrap gap-2.5">
+        <CartaoKpi rotulo={`Total ${anoA}`} valor={totA} casas={casas} sufixo={unidade ? ` ${unidade}` : ''} animar={!claro}
+          extra={!claro && <Sparkline serie={serieA} cor={COR_ANO_A} />} />
+        <CartaoKpi rotulo={`Total ${anoB}`} valor={totB} casas={casas} sufixo={unidade ? ` ${unidade}` : ''} cor="text-sky-700" animar={!claro}
+          extra={!claro && <Sparkline serie={serieB} cor={COR_ANO_B} />} />
+        {varPct !== null && (
+          <CartaoKpi rotulo="Variação no ano" valor={varPct} casas={1} sufixo="%" prefixo={varPct >= 0 ? '▲ +' : '▼ '} animar={!claro}
+            cor={varPct >= 0 ? 'text-emerald-600' : 'text-rose-600'} />
+        )}
+        <CartaoKpi rotulo={`Média mensal ${anoB}`} valor={mediaB} casas={casas} animar={!claro} />
+        {melhor >= 0 && (
+          <CartaoKpi rotulo={`Maior mês ${anoB} · ${MESES_CURTOS[melhor]}`} valor={serieB[melhor]} casas={casas} animar={!claro} />
+        )}
       </div>
       <div ref={ref} className="relative w-full">
-        {!claro && dica}
+        {dica}
         <svg
           ref={svgRef}
-          width={largura}
+          width="100%"
           height={H}
           viewBox={`0 0 ${largura} ${H}`}
           role="img"
+          tabIndex={claro ? undefined : 0}
           aria-label={`${titulo} ${anoA} e ${anoB}`}
           onPointerMove={claro ? undefined : moverFoco}
           onPointerLeave={() => setFoco(null)}
-          style={{ touchAction: 'pan-y' }}
+          onClick={() => !claro && foco !== null && setFixo((f) => (f === foco ? null : foco))}
+          onKeyDown={claro ? undefined : teclado}
+          className={claro ? '' : 'cursor-crosshair outline-none'}
+          style={{ touchAction: 'pan-y', display: 'block' }}
+          data-largura={largura}
         >
           <defs>
-            <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor={COR_ANO_B} stopOpacity="0.25" />
+            <linearGradient id={`gA${uid}`} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="#a3aebd" />
+              <stop offset="100%" stopColor="#7d899b" />
+            </linearGradient>
+            <linearGradient id={`gB${uid}`} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="#38bdf8" />
+              <stop offset="100%" stopColor="#0369a1" />
+            </linearGradient>
+            <linearGradient id={`gP${uid}`} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="#34d399" />
+              <stop offset="100%" stopColor="#059669" />
+            </linearGradient>
+            <linearGradient id={`gN${uid}`} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="#e11d48" />
+              <stop offset="100%" stopColor="#fb7185" />
+            </linearGradient>
+            <linearGradient id={`ar${uid}`} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor={COR_ANO_B} stopOpacity="0.28" />
               <stop offset="100%" stopColor={COR_ANO_B} stopOpacity="0" />
             </linearGradient>
+            <filter id={`bl${uid}`} x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="4" /></filter>
+            <filter id={`br${uid}`} x="-50%" y="-20%" width="200%" height="140%">
+              <feDropShadow dx="0" dy="4" stdDeviation="4" floodColor="#0284c7" floodOpacity="0.35" />
+            </filter>
           </defs>
-          {foco !== null && (
-            <rect x={pl + passo * foco + 2} y={pt - 6} width={passo - 4} height={H - pt - pb + 6} rx="6" fill="#f1f5f9" />
+          {ativo !== null && (
+            <rect x={pl + passo * ativo + 3} y={pt - 10} width={passo - 6} height={H - pt - pb + 10} rx="10" fill={fixo === ativo && foco === null ? '#e0f2fe' : '#f1f5f9'} style={{ transition: 'x 160ms' }} />
           )}
           {marcas.map((v) => (
             <g key={v}>
-              <line x1={pl} x2={largura - pr} y1={y(v)} y2={y(v)} stroke={v === 0 ? '#94a3b8' : '#e2e8f0'} />
-              <text x={pl - 8} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#64748b" fontFamily="ui-monospace, monospace">{fmt(v)}</text>
+              <line x1={pl} x2={largura - pr} y1={y(v)} y2={y(v)} stroke={v === 0 ? '#94a3b8' : '#eef2f6'} strokeDasharray={v === 0 ? undefined : '3 4'} />
+              <text x={pl - 10} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#94a3b8" fontFamily="ui-monospace, monospace">{v > 0 && tipo === 'diferenca' ? '+' : ''}{fmt(v)}</text>
             </g>
           ))}
-          {tipo === 'barras' ? MESES_CURTOS.map((m, i) => {
-            const a = sA[i] || 0;
-            const b = sB[i] || 0;
-            const apagado = foco !== null && foco !== i;
-            return (
-              <g key={m} style={{ opacity: apagado ? 0.45 : 1, transition: 'opacity 150ms' }}>
-                {verA && <rect x={xc(i) - bw - 1} y={y(a)} width={bw} height={Math.max(0, y(0) - y(a))} rx="4" fill={COR_ANO_A} style={anim(i * 25)} />}
-                {verB && <rect x={verA ? xc(i) + 1 : xc(i) - bw / 2} y={y(b)} width={bw} height={Math.max(0, y(0) - y(b))} rx="4" fill={COR_ANO_B} style={anim(i * 25 + 60)} />}
-                {verB && !acumulado && passo > 44 && b > 0 && (
-                  <text x={(verA ? xc(i) + 1 : xc(i) - bw / 2) + bw / 2} y={y(b) - 5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0f172a" fontFamily="ui-monospace, monospace"
-                    style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 300ms 500ms' }}>{fmt(b)}</text>
-                )}
-              </g>
-            );
-          }) : (
-            <g style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 500ms' }}>
-              {verB && <path d={area(sB)} fill={`url(#${gradId})`} />}
-              {verA && <path d={linha(sA)} fill="none" stroke={COR_ANO_A} strokeWidth="2" strokeDasharray="5 4" strokeLinejoin="round" />}
-              {verB && <path d={linha(sB)} fill="none" stroke={COR_ANO_B} strokeWidth="2.5" strokeLinejoin="round" />}
-              {MESES_CURTOS.map((m, i) => (
-                <g key={m}>
-                  {verA && <circle cx={xc(i)} cy={y(sA[i] || 0)} r={foco === i ? 5.5 : 4} fill="#fff" stroke={COR_ANO_A} strokeWidth="2" />}
-                  {verB && <circle cx={xc(i)} cy={y(sB[i] || 0)} r={foco === i ? 6 : 4.5} fill={COR_ANO_B} stroke="#fff" strokeWidth="2" />}
-                </g>
-              ))}
-            </g>
-          )}
-          {!acumulado && verB && mediaB > 0 && (
-            <g>
-              <line x1={pl} x2={largura - pr} y1={y(mediaB)} y2={y(mediaB)} stroke="#0369a1" strokeDasharray="2 4" strokeWidth="1.5" opacity="0.7" />
-              <text x={largura - pr} y={y(mediaB) - 4} textAnchor="end" fontSize="9" fontWeight="700" fill="#0369a1" fontFamily="ui-monospace, monospace" stroke="#fff" strokeWidth="3" paintOrder="stroke">
+          {tipo === 'barras' && corpoBarras}
+          {tipo === 'linhas' && corpoLinhas}
+          {tipo === 'diferenca' && corpoDiferenca}
+          {tipo !== 'diferenca' && !acumulado && verB && mediaB > 0 && (
+            <g style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 400ms 700ms' }}>
+              <line x1={pl} x2={largura - pr} y1={y(mediaB)} y2={y(mediaB)} stroke="#0369a1" strokeDasharray="2 5" strokeWidth="1.5" strokeLinecap="round" opacity="0.8" />
+              <rect x={largura - pr - 112} y={y(mediaB) - 19} width="112" height="15" rx="7.5" fill="#e0f2fe" />
+              <text x={largura - pr - 56} y={y(mediaB) - 8.5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0369a1" fontFamily="ui-monospace, monospace">
                 MÉDIA {anoB}: {fmt(mediaB)}
               </text>
             </g>
           )}
           {MESES_CURTOS.map((m, i) => (
-            <text key={m} x={xc(i)} y={H - 10} textAnchor="middle" fontSize="10" fontWeight={foco === i ? 700 : 400} fill={foco === i ? '#0f172a' : '#64748b'} fontFamily="ui-monospace, monospace">{m}</text>
+            <text key={m} x={xc(i)} y={H - 11} textAnchor="middle" fontSize="10" fontWeight={ativo === i ? 800 : 500} fill={ativo === i ? '#0f172a' : '#94a3b8'} fontFamily="ui-monospace, monospace">{passo < 32 ? m[0] : m}</text>
           ))}
         </svg>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] uppercase text-slate-600">
-        {[['A', anoA, COR_ANO_A, verA], ['B', anoB, COR_ANO_B, verB]].map(([k, ano, cor, ver]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => !claro && alternar(k)}
-            title={claro ? undefined : 'Clique para mostrar / esconder'}
-            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition ${ver ? 'border-slate-300 text-slate-700' : 'border-dashed border-slate-300 text-slate-400 line-through'}`}
-          >
-            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: ver ? cor : '#cbd5e1' }} /> {ano}
-          </button>
-        ))}
+      {!claro && tipo !== 'diferenca' && passo > 34 && (
+        <div className="mt-1 grid" style={{ gridTemplateColumns: `${pl}px repeat(12, 1fr) ${pr}px` }}>
+          <div className="self-center pr-2 text-right text-[8px] font-bold uppercase leading-tight text-slate-400">var.</div>
+          {MESES_CURTOS.map((m, i) => {
+            const a = sA[i] || 0;
+            const d = (sB[i] || 0) - a;
+            const p = a ? (d / a) * 100 : null;
+            return (
+              <button
+                key={m}
+                type="button"
+                onMouseEnter={() => setFoco(i)}
+                onMouseLeave={() => setFoco(null)}
+                onClick={() => setFixo((f) => (f === i ? null : i))}
+                className={`mx-0.5 rounded-md py-1 text-center font-mono text-[9px] font-bold transition ${
+                  p === null ? 'text-slate-300' : d >= 0 ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                } ${ativo === i ? 'ring-1 ring-slate-400' : ''}`}
+              >
+                {p === null ? '—' : `${d >= 0 ? '▲' : '▼'}${fmtNum(Math.abs(p), 0)}%`}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] uppercase text-slate-600">
+        {tipo === 'diferenca' ? (
+          <>
+            <span className="flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-0.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> {anoB} acima de {anoA}</span>
+            <span className="flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-0.5"><span className="h-2.5 w-2.5 rounded-full bg-rose-500" /> {anoB} abaixo de {anoA}</span>
+          </>
+        ) : (
+          [['A', anoA, COR_ANO_A, verA], ['B', anoB, COR_ANO_B, verB]].map(([k, ano, cor, ver]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => !claro && alternar(k)}
+              title={claro ? undefined : 'Clique para mostrar / esconder'}
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition ${ver ? 'border-slate-300 text-slate-700 hover:bg-slate-50' : 'border-dashed border-slate-300 text-slate-400 line-through'}`}
+            >
+              <span className="h-2.5 w-2.5 rounded-full" style={{ background: ver ? cor : '#cbd5e1' }} /> {ano}
+            </button>
+          ))
+        )}
+        {!claro && <span className="ml-auto hidden text-[9px] text-slate-400 sm:inline">Passe o mouse · clique para fixar · setas ← → navegam</span>}
       </div>
     </div>
   );
@@ -3498,29 +3720,52 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
       </div>
     );
   }
+  const cabecalho = (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className={C.titulo}>
+        <BarChart3 size={14} /> {titulo} — {anoA} × {anoB}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
+          <BotaoSeg ativo={tipo === 'barras'} onClick={() => setTipo('barras')} titulo="Barras"><BarChart3 size={12} /> Barras</BotaoSeg>
+          <BotaoSeg ativo={tipo === 'linhas'} onClick={() => setTipo('linhas')} titulo="Linhas"><LineChart size={12} /> Linhas</BotaoSeg>
+          <BotaoSeg ativo={tipo === 'diferenca'} onClick={() => setTipo('diferenca')} titulo={`Quanto ${anoB} ficou acima ou abaixo de ${anoA}`}><TrendingUp size={12} /> Diferença</BotaoSeg>
+        </div>
+        <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
+          <BotaoSeg ativo={!acumulado} onClick={() => setAcumulado(false)} titulo="Valor de cada mês">Mensal</BotaoSeg>
+          <BotaoSeg ativo={acumulado} onClick={() => setAcumulado(true)} titulo="Soma do ano até o mês">Acumulado</BotaoSeg>
+        </div>
+        <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
+          <BotaoSeg ativo={false} onClick={copiar} titulo="Copiar o gráfico como imagem (depois Ctrl+V no Word, PowerPoint, WhatsApp…)"><Copy size={12} /> Copiar</BotaoSeg>
+          <BotaoSeg ativo={false} onClick={baixar} titulo="Baixar o gráfico como imagem PNG"><Download size={12} /> Baixar</BotaoSeg>
+          {ampliado ? (
+            <BotaoSeg ativo={false} onClick={onFechar} titulo="Fechar (Esc)"><X size={12} /> Fechar</BotaoSeg>
+          ) : (
+            <BotaoSeg ativo={false} onClick={() => setGrande(true)} titulo="Ver em tela cheia"><Maximize2 size={12} /> Ampliar</BotaoSeg>
+          )}
+        </div>
+        {copia && <span className="text-[10px] font-bold uppercase text-emerald-400">{copia}</span>}
+      </div>
+    </div>
+  );
+  if (ampliado) {
+    return (
+      <div className={`${C.painel} w-full max-w-7xl space-y-3 p-5`} onClick={(e) => e.stopPropagation()}>
+        {cabecalho}
+        {grafico}
+      </div>
+    );
+  }
   return (
     <div className={`${C.painel} space-y-3 p-5`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className={C.titulo}>
-          <BarChart3 size={14} /> {titulo} — {anoA} × {anoB}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
-            <BotaoSeg ativo={tipo === 'barras'} onClick={() => setTipo('barras')} titulo="Barras"><BarChart3 size={12} /> Barras</BotaoSeg>
-            <BotaoSeg ativo={tipo === 'linhas'} onClick={() => setTipo('linhas')} titulo="Linhas"><LineChart size={12} /> Linhas</BotaoSeg>
-          </div>
-          <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
-            <BotaoSeg ativo={!acumulado} onClick={() => setAcumulado(false)} titulo="Valor de cada mês">Mensal</BotaoSeg>
-            <BotaoSeg ativo={acumulado} onClick={() => setAcumulado(true)} titulo="Soma do ano até o mês">Acumulado</BotaoSeg>
-          </div>
-          <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
-            <BotaoSeg ativo={false} onClick={copiar} titulo="Copiar o gráfico como imagem (depois Ctrl+V no Word, PowerPoint, WhatsApp…)"><Copy size={12} /> Copiar</BotaoSeg>
-            <BotaoSeg ativo={false} onClick={baixar} titulo="Baixar o gráfico como imagem PNG"><Download size={12} /> Baixar</BotaoSeg>
-          </div>
-          {copia && <span className="text-[10px] font-bold uppercase text-emerald-400">{copia}</span>}
-        </div>
-      </div>
+      {cabecalho}
       {grafico}
+      {grande && createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm" onClick={() => setGrande(false)}>
+          <GraficoAnual titulo={titulo} unidade={unidade} anoA={anoA} anoB={anoB} serieA={serieA} serieB={serieB} ampliado onFechar={() => setGrande(false)} />
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

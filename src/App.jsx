@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import {
   BarChart3, Database, PlusCircle, UserCheck, Plane, Printer, Users, ChevronLeft,
   Menu, LogOut, Filter, PieChart, Pencil, Trash2, CalendarDays, Zap,
-  ShieldCheck, KeyRound, UserPlus, RotateCcw, FileText, AlertTriangle, Eye, EyeOff, Clock, ChevronDown
+  ShieldCheck, KeyRound, UserPlus, RotateCcw, FileText, AlertTriangle, Eye, EyeOff, Clock, ChevronDown,
+  Package, ArrowDownToLine, ArrowUpFromLine, Link2, X
 } from 'lucide-react';
 import { supabase, supabaseConfigurado } from './supabase.js';
 
@@ -281,7 +282,9 @@ const ROTULOS_CAMPOS = {
   pax: 'PAX', peso_pax: 'Peso PAX', peso_bagagem: 'Peso bagagem', total_peso: 'Peso total',
   qtd_bagagens: 'Qtd bagagens', total_previsto: 'Total previsto', embarcados: 'Embarcados',
   faltas: 'Faltas', extras: 'Extras', desembarcados: 'Desembarcados', excluido: 'Na lixeira',
-  lista_prevista: 'Relação principal', lista_real: 'Efetivamente embarcados', pax_destinos: 'PAX por destino'
+  lista_prevista: 'Relação principal', lista_real: 'Efetivamente embarcados', pax_destinos: 'PAX por destino',
+  tipo: 'Tipo', manifesto: 'Manifesto', manual: 'Manifesto manual', terminal: 'Terminal', voo_id: 'Voo vinculado',
+  volumes: 'Volumes', qtd_itens: 'Itens', qtd_volumes: 'Qtd volumes', peso_total: 'Peso total', cubagem_total: 'Cubagem total'
 };
 const IGNORAR_CAMPOS = new Set(['id', 'criado_em', 'ultima_alt_por', 'ultima_alt_em', 'excluido_em', 'excluido_por']);
 const fmtValor = (campo, v) => {
@@ -300,14 +303,16 @@ const diferencas = (antes, depois) => {
   return Object.keys(depois)
     .filter((k) => !IGNORAR_CAMPOS.has(k) && JSON.stringify(antes[k]) !== JSON.stringify(depois[k]))
     .map((k) =>
-      k === 'lista_prevista' || k === 'lista_real'
-        ? { campo: ROTULOS_CAMPOS[k], texto: 'texto atualizado' }
+      k === 'lista_prevista' || k === 'lista_real' || k === 'volumes'
+        ? { campo: ROTULOS_CAMPOS[k], texto: k === 'volumes' ? 'volumes atualizados' : 'texto atualizado' }
         : { campo: ROTULOS_CAMPOS[k] || k, de: fmtValor(k, antes[k]), para: fmtValor(k, depois[k]) }
     );
 };
 const resumoVoo = (v) => `${v.aeronave} · ${fmtData(v.data_voo)}${v.matricula ? ` · ${v.matricula}` : ''}`;
 const resumoDesemb = (d) => `${d.aeronave} · ${fmtData(d.data_voo)} · ${d.desembarcados} desemb.`;
-const ROTULO_TABELA = { voos: 'voo', desembarques: 'desembarque', aeronaves: 'aeronave', usuarios: 'utilizador' };
+const resumoCarga = (c) => `${c.tipo === 'expedido' ? 'Expedido' : 'Recebido'} · ${c.aeronave} · ${fmtData(c.data_voo)} · ${c.manual ? 'MANUAL' : c.manifesto || 'S/ Nº'}`;
+const ROTULO_TABELA = { voos: 'voo', desembarques: 'desembarque', aeronaves: 'aeronave', usuarios: 'utilizador', cargas: 'carga' };
+const ROTULO_PERFIL = { admin: 'Admin', operador: 'Operador', carga: 'Carga' };
 const COR_ACAO = {
   incluiu: 'border-emerald-700 text-emerald-400',
   alterou: 'border-sky-700 text-sky-300',
@@ -2509,9 +2514,10 @@ function TelaUsuarios({ usuario, usuarios, onSenha, onCriar, onRemover, onReseta
         <Campo rotulo="Senha de acesso">
           <input type="password" className={C.input} value={senha} onChange={(e) => setSenha(e.target.value)} placeholder="MÍNIMO 6 CARACTERES" required />
         </Campo>
-        <Campo rotulo="Perfil (operador ou administrador)">
+        <Campo rotulo="Perfil (operador, carga ou administrador)">
           <select className={C.input} value={perfil} onChange={(e) => setPerfil(e.target.value)}>
             <option value="operador">OPERADOR</option>
+            <option value="carga">CARGA (SÓ A ABA CARGA)</option>
             <option value="admin">ADMINISTRADOR</option>
           </select>
         </Campo>
@@ -2534,7 +2540,7 @@ function TelaUsuarios({ usuario, usuarios, onSenha, onCriar, onRemover, onReseta
               </div>
               <div className="flex items-center gap-3">
                 <span className="rounded border border-sky-800 bg-sky-950/50 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-sky-300">
-                  {u.perfil === 'admin' ? 'Admin' : 'Operador'}
+                  {ROTULO_PERFIL[u.perfil] || 'Operador'}
                 </span>
                 <button
                   type="button"
@@ -2649,6 +2655,7 @@ function TelaHistorico({ historico }) {
               <option value="">TODOS</option>
               <option value="voos">VOOS</option>
               <option value="desembarques">DESEMBARQUES</option>
+              <option value="cargas">CARGAS</option>
               <option value="aeronaves">AERONAVES</option>
               <option value="usuarios">UTILIZADORES</option>
             </select>
@@ -2717,6 +2724,465 @@ function TelaHistorico({ historico }) {
   );
 }
 
+/* ---------------------------------------------------------------
+   CARGA — manifestos recebidos e expedidos pelo Posto CAN BR
+   Um registo por manifesto; cada manifesto tem uma lista de volumes.
+   --------------------------------------------------------------- */
+const AERONAVES_EXTRA_CARGA = ['TERRESTRE', 'OUTROS'];
+const TERMINAIS_PADRAO = [
+  'BAAN', 'BABV', 'BACG', 'BAGL', 'BANT', 'CTLA', 'PCAN-AF', 'PCAN-AN', 'PCAN-BE', 'PCAN-BV', 'PCAN-CC', 'PCAN-CG',
+  'PCAN-CO', 'PCAN-GR', 'PCAN-LS', 'PCAN-MN', 'PCAN-NT', 'PCAN-PV', 'PCAN-RF', 'PCAN-SJ', 'PCAN-SM', 'PCAN-SV', 'PCAN-YS', 'TCTL-GL'
+];
+const NOVO_VOLUME = () => ({ volume: '', qtd: '', peso: '', cubagem: '', obs: '' });
+const NOVA_CARGA = (tipo = 'recebido') => ({
+  tipo, manifesto: '', manual: false, data_voo: hoje(), aeronave: '', matricula: '', voo_id: '', terminal: ''
+});
+const fmtNum = (n, casas = 0) =>
+  Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: casas, maximumFractionDigits: casas });
+const totaisVolumes = (vols) =>
+  (vols || []).reduce(
+    (t, v) => ({ qtd: t.qtd + (Number(v.qtd) || 0), peso: t.peso + (Number(v.peso) || 0), cubagem: t.cubagem + (Number(v.cubagem) || 0) }),
+    { qtd: 0, peso: 0, cubagem: 0 }
+  );
+const resumoVooCarga = (v) => [v.aeronave, v.matricula, v.rota].filter(Boolean).join(' · ');
+
+// Pendências de um manifesto de carga (alerta ao salvar e alerta piscando na tira)
+const pendenciasCarga = (c) => {
+  const p = [];
+  if (!c.manual && !String(c.manifesto || '').trim()) p.push('Número do manifesto não informado');
+  if (!String(c.terminal || '').trim()) p.push(c.tipo === 'expedido' ? 'Terminal de destino não informado' : 'Terminal de origem não informado');
+  const vols = c.volumes || [];
+  if (vols.length === 0) p.push('Nenhum volume informado');
+  vols.forEach((v, i) => {
+    const n = `Volume ${i + 1}`;
+    if (!String(v.volume || '').trim()) p.push(`${n}: número do volume não informado`);
+    if (!(Number(v.qtd) > 0)) p.push(`${n}: quantidade de volumes não informada`);
+    if (!(Number(v.peso) > 0)) p.push(`${n}: peso não informado`);
+    const kg = Number(v.peso) || 0;
+    const m3 = Number(v.cubagem) || 0;
+    if (kg > 0 && m3 > 0 && (m3 > 50 || m3 / kg > 1)) p.push(`${n}: cubagem fora do normal (${fmtNum(m3, 3)} m³ para ${fmtNum(kg, 1)} kg)`);
+  });
+  return p;
+};
+
+function TiraCarga({ c, voo, onEditar, onApagar }) {
+  const exp = c.tipo === 'expedido';
+  const pend = pendenciasCarga(c);
+  const [aberto, setAberto] = useState(false);
+  const vols = c.volumes || [];
+  return (
+    <div className={`${C.painel} overflow-hidden border-l-4 ${pend.length ? 'border-l-amber-500' : exp ? 'border-l-sky-500' : 'border-l-emerald-500'}`}>
+      <TiraCabecalho Icone={Package} aeronave={c.aeronave} matricula={c.matricula} data={c.data_voo}>
+        <span
+          className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold uppercase ${
+            exp ? 'border-sky-700 bg-sky-950/40 text-sky-300' : 'border-emerald-700 bg-emerald-950/40 text-emerald-400'
+          }`}
+        >
+          {exp ? <ArrowUpFromLine size={13} /> : <ArrowDownToLine size={13} />} {exp ? 'Expedido' : 'Recebido'}
+        </span>
+        {pend.length > 0 && (
+          <span className="alerta-piscar flex items-center gap-1.5 rounded-lg border border-amber-500 bg-amber-950/60 px-2.5 py-1.5 text-[11px] font-bold uppercase text-amber-300">
+            <AlertTriangle size={14} /> Atenção: Faltam dados
+          </span>
+        )}
+      </TiraCabecalho>
+
+      <div className="grid grid-cols-1 gap-x-8 gap-y-5 px-5 py-4 md:grid-cols-2 xl:grid-cols-[1.3fr_1fr_1.5fr_1.4fr]">
+        <Bloco titulo="Manifesto">
+          <div className="font-mono text-sm font-bold text-slate-100">{c.manual ? 'MANUAL' : c.manifesto || '—'}</div>
+          <p className="mt-1 text-[11px] uppercase text-slate-400">
+            {exp ? 'Destino' : 'Origem'}: <b className="font-mono text-sky-300">{c.terminal || 'N/D'}</b>
+          </p>
+        </Bloco>
+
+        <Bloco titulo="Volumes">
+          <div className="font-mono text-2xl font-extrabold leading-none text-slate-100">{fmtNum(c.qtd_volumes)}</div>
+          <div className="mt-1 text-[10px] uppercase text-slate-400">{c.qtd_itens ?? vols.length} {Number(c.qtd_itens ?? vols.length) === 1 ? 'item' : 'itens'} no manifesto</div>
+        </Bloco>
+
+        <Bloco titulo="Peso e cubagem">
+          <div className="grid grid-cols-2 gap-2">
+            <Celula rotulo="Peso total" valor={`${fmtNum(c.peso_total, 1)} KG`} destaque />
+            <Celula rotulo="Cubagem" valor={`${fmtNum(c.cubagem_total, 3)} M³`} />
+          </div>
+        </Bloco>
+
+        <Bloco titulo="Voo vinculado">
+          {voo ? (
+            <p className="flex items-start gap-1.5 text-xs uppercase text-slate-200">
+              <Link2 size={13} className="mt-0.5 shrink-0 text-sky-400" />
+              <span className="font-mono">{resumoVooCarga(voo)}</span>
+            </p>
+          ) : (
+            <span className="text-xs uppercase text-slate-500">{c.aeronave === 'TERRESTRE' ? 'Transporte terrestre' : 'Sem voo vinculado'}</span>
+          )}
+        </Bloco>
+      </div>
+
+      {vols.length > 0 && (
+        <div className="border-t border-slate-600 px-5 py-2">
+          <button type="button" onClick={() => setAberto((a) => !a)} className="flex items-center gap-1 text-[11px] font-bold uppercase text-sky-400 hover:text-sky-300">
+            <ChevronDown size={13} className={aberto ? 'rotate-180' : ''} /> {aberto ? 'Ocultar volumes' : `Ver volumes (${vols.length})`}
+          </button>
+          {aberto && (
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full min-w-[560px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-600 text-[10px] uppercase text-slate-400">
+                    {['Nº do volume', 'Qtd', 'Peso', 'Cubagem', 'Observação'].map((h) => (
+                      <th key={h} className="px-2 py-1.5">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="font-mono">
+                  {vols.map((v, i) => (
+                    <tr key={i} className="border-b border-slate-600/60">
+                      <td className="px-2 py-1.5 text-slate-100">{v.volume || '—'}</td>
+                      <td className="px-2 py-1.5">{v.qtd}</td>
+                      <td className="px-2 py-1.5">{fmtNum(v.peso, 1)} kg</td>
+                      <td className="px-2 py-1.5">{fmtNum(v.cubagem, 3)} m³</td>
+                      <td className="px-2 py-1.5 font-sans uppercase text-amber-300">{v.obs}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {pend.length > 0 && (
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t border-amber-900/50 bg-amber-950/20 px-5 py-2 text-[11px] text-amber-300">
+          <span className="flex items-center gap-1 font-bold uppercase">
+            <AlertTriangle size={13} /> Pendências:
+          </span>
+          {pend.map((t) => (
+            <span key={t}>• {t}</span>
+          ))}
+        </div>
+      )}
+
+      <TiraRodape por={c.ultima_alt_por} em={c.ultima_alt_em} onEditar={() => onEditar(c)} onApagar={() => onApagar(c)} />
+    </div>
+  );
+}
+
+function TelaCarga({ cargas, voos, aeronaves, pronta, onSalvar, onApagar, avisar }) {
+  const filtro = useFiltro('carga');
+  const [tipoFiltro, setTipoFiltro] = useState('');
+  const [f, setF] = useState(() => NOVA_CARGA());
+  const [vols, setVols] = useState(() => [NOVO_VOLUME()]);
+  const [editando, setEditando] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const [alerta, setAlerta] = useState(null);
+  const pendente = useRef(null);
+  const formRef = useRef(null);
+
+  const opcoesAeronave = useMemo(
+    () => [...aeronaves.map((a) => a.modelo), ...AERONAVES_EXTRA_CARGA.filter((x) => !aeronaves.some((a) => a.modelo === x))],
+    [aeronaves]
+  );
+  const terminais = useMemo(
+    () => [...new Set([...TERMINAIS_PADRAO, ...cargas.map((c) => c.terminal).filter(Boolean)])].sort(),
+    [cargas]
+  );
+  const voosDoDia = useMemo(() => voos.filter((v) => v.data_voo === f.data_voo), [voos, f.data_voo]);
+  const vooPorId = useMemo(() => Object.fromEntries(voos.map((v) => [v.id, v])), [voos]);
+
+  const lista = useMemo(
+    () => filtrarVoos(cargas, filtro.aplicado).filter((c) => !tipoFiltro || c.tipo === tipoFiltro),
+    [cargas, filtro.aplicado, tipoFiltro]
+  );
+  const pag = usePaginas(lista, `${JSON.stringify(filtro.aplicado)}|${tipoFiltro}`);
+  const rec = lista.filter((c) => c.tipo !== 'expedido');
+  const exp = lista.filter((c) => c.tipo === 'expedido');
+
+  const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
+  const aeronaveAtual = f.aeronave || opcoesAeronave[0] || '';
+  const escolherVoo = (e) => {
+    const id = e.target.value;
+    const v = vooPorId[id];
+    setF((s) => ({ ...s, voo_id: id, ...(v ? { aeronave: v.aeronave, matricula: v.matricula || s.matricula } : {}) }));
+  };
+  const setVol = (i, k) => (e) => setVols((l) => l.map((v, j) => (j === i ? { ...v, [k]: e.target.value } : v)));
+  const t = totaisVolumes(vols);
+  const listaPend = pendenciasCarga({ ...f, volumes: vols });
+
+  const limpar = (tipo = f.tipo) => {
+    setEditando(null);
+    setF(NOVA_CARGA(tipo));
+    setVols([NOVO_VOLUME()]);
+  };
+  const editar = (c) => {
+    setEditando(c);
+    setF({
+      tipo: c.tipo,
+      manifesto: c.manifesto || '',
+      manual: Boolean(c.manual),
+      data_voo: c.data_voo,
+      aeronave: c.aeronave,
+      matricula: c.matricula || '',
+      voo_id: c.voo_id || '',
+      terminal: c.terminal || ''
+    });
+    setVols((c.volumes || []).length ? c.volumes.map((v) => ({ ...NOVO_VOLUME(), ...v, qtd: String(v.qtd ?? ''), peso: String(v.peso ?? ''), cubagem: String(v.cubagem ?? '') })) : [NOVO_VOLUME()]);
+    if (formRef.current) formRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const montarDados = () => {
+    const volumes = vols
+      .filter((v) => Object.values(v).some((x) => String(x).trim() !== ''))
+      .map((v) => ({
+        volume: String(v.volume).trim().toUpperCase(),
+        qtd: Number(v.qtd) || 0,
+        peso: Number(v.peso) || 0,
+        cubagem: Number(v.cubagem) || 0,
+        obs: String(v.obs).trim().toUpperCase()
+      }));
+    const tt = totaisVolumes(volumes);
+    return {
+      tipo: f.tipo,
+      manifesto: f.manual ? '' : f.manifesto.trim().toUpperCase(),
+      manual: f.manual,
+      data_voo: f.data_voo,
+      aeronave: aeronaveAtual,
+      matricula: f.matricula.trim().toUpperCase(),
+      voo_id: f.voo_id || null,
+      terminal: f.terminal.trim().toUpperCase(),
+      volumes,
+      qtd_itens: volumes.length,
+      qtd_volumes: tt.qtd,
+      peso_total: Math.round(tt.peso * 100) / 100,
+      cubagem_total: Math.round(tt.cubagem * 1000) / 1000
+    };
+  };
+
+  const salvar = async (dados) => {
+    setSalvando(true);
+    const ok = await onSalvar(dados, editando?.id);
+    setSalvando(false);
+    if (ok) limpar(dados.tipo);
+  };
+
+  const enviar = async (e) => {
+    e.preventDefault();
+    if (!pronta) return avisar('A tabela de cargas ainda não foi criada no Supabase.', 'erro');
+    const dados = montarDados();
+    if (!dados.aeronave) return avisar('Cadastre uma aeronave antes de registar carga.', 'erro');
+    const pend = pendenciasCarga(dados);
+    if (pend.length > 0) {
+      pendente.current = dados;
+      setAlerta({
+        tipo: 'aviso',
+        titulo: 'Manifesto não está totalmente preenchido',
+        texto: 'Foram encontradas as pendências abaixo. Deseja salvar mesmo assim?',
+        itens: pend,
+        botao: 'Salvar mesmo assim',
+        botaoCancelar: 'Voltar e corrigir'
+      });
+      return;
+    }
+    await salvar(dados);
+  };
+
+  const exped = f.tipo === 'expedido';
+  const botaoTipo = (tipo, Icone, rotulo, ativoCls) => (
+    <button
+      type="button"
+      onClick={() => setF((s) => ({ ...s, tipo }))}
+      className={`flex flex-1 items-center justify-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold uppercase transition ${
+        f.tipo === tipo ? ativoCls : 'border-slate-600 text-slate-400 hover:bg-slate-700'
+      }`}
+    >
+      <Icone size={15} /> {rotulo}
+    </button>
+  );
+  const num = (i, k, passo) => ({ type: 'number', min: '0', step: passo, inputMode: 'decimal', className: C.input, value: vols[i][k], onChange: setVol(i, k), placeholder: '0' });
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6">
+      {!pronta && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-700 bg-amber-950/30 px-4 py-3 text-xs text-amber-300">
+          <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+          <span>
+            A tabela <b className="font-mono">cargas</b> ainda não existe no Supabase. Execute o ficheiro <b className="font-mono">supabase/carga.sql</b> no SQL Editor do Supabase para ativar esta aba.
+          </span>
+        </div>
+      )}
+
+      <form ref={formRef} onSubmit={enviar} className={`${C.painel} space-y-5 p-6`}>
+        <div className="flex items-center justify-between">
+          <div className={C.titulo}>
+            <Package size={15} /> {editando ? 'Editar manifesto de carga' : 'Registar carga'} — Posto CAN BR
+          </div>
+          {editando && (
+            <button type="button" onClick={() => limpar()} className="text-[11px] font-bold uppercase text-rose-400 underline">
+              Cancelar edição
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-3 sm:flex-row">
+          {botaoTipo('recebido', ArrowDownToLine, 'Carga recebida', 'border-emerald-600 bg-emerald-950/40 text-emerald-400')}
+          {botaoTipo('expedido', ArrowUpFromLine, 'Carga expedida', 'border-sky-600 bg-sky-950/40 text-sky-300')}
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <Campo rotulo="Data">
+            <input type="date" required className={C.input} value={f.data_voo} onChange={(e) => setF((s) => ({ ...s, data_voo: e.target.value, voo_id: '' }))} />
+          </Campo>
+          <Campo rotulo="Voo do painel de voos (opcional)">
+            <select className={C.input} value={f.voo_id} onChange={escolherVoo}>
+              <option value="">{voosDoDia.length ? 'SEM VOO VINCULADO' : 'NENHUM VOO REGISTADO NESTA DATA'}</option>
+              {voosDoDia.map((v) => (
+                <option key={v.id} value={v.id}>{resumoVooCarga(v)}</option>
+              ))}
+            </select>
+          </Campo>
+          <Campo rotulo="Tipo de aeronave FAB">
+            <select className={C.input} value={aeronaveAtual} onChange={set('aeronave')}>
+              {opcoesAeronave.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+          </Campo>
+
+          <Campo rotulo="Matrícula (não obrigatória)">
+            <input className={C.input} value={f.matricula} onChange={set('matricula')} placeholder="EX: FAB 2310" />
+          </Campo>
+          <Campo rotulo="Nº do manifesto">
+            <input
+              className={`${C.input} disabled:opacity-50`}
+              value={f.manual ? 'MANUAL' : f.manifesto}
+              onChange={set('manifesto')}
+              disabled={f.manual}
+              inputMode="numeric"
+              placeholder="EX: 202632900001"
+            />
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-[11px] uppercase text-slate-300">
+              <input type="checkbox" className="sem-caixa" checked={f.manual} onChange={(e) => setF((s) => ({ ...s, manual: e.target.checked }))} />
+              Manifesto manual (sem número)
+            </label>
+          </Campo>
+          <Campo rotulo={exped ? 'Terminal de destino' : 'Terminal de origem'}>
+            <input className={C.input} list="lista-terminais" value={f.terminal} onChange={set('terminal')} placeholder="EX: PCAN-GR" />
+            <datalist id="lista-terminais">
+              {terminais.map((x) => (
+                <option key={x} value={x} />
+              ))}
+            </datalist>
+          </Campo>
+        </div>
+
+        <div className="space-y-3 border-t border-slate-600 pt-5">
+          <div className="flex items-center gap-2 text-[11px] font-bold uppercase text-sky-400">
+            <Package size={13} /> Volumes do manifesto
+          </div>
+          {vols.map((v, i) => (
+            <div key={i} className={`${C.caixa} grid grid-cols-2 gap-3 p-3 sm:grid-cols-[1.4fr_0.7fr_0.9fr_0.9fr_1.6fr_auto]`}>
+              <Campo rotulo={`Nº do volume ${i + 1}`} className="col-span-2 sm:col-span-1">
+                <input className={C.input} value={v.volume} onChange={setVol(i, 'volume')} placeholder="EX: 261329000001" inputMode="numeric" />
+              </Campo>
+              <Campo rotulo="Qtd volumes"><input {...num(i, 'qtd', '1')} /></Campo>
+              <Campo rotulo="Peso (kg)"><input {...num(i, 'peso', '0.01')} /></Campo>
+              <Campo rotulo="Cubagem (m³)"><input {...num(i, 'cubagem', '0.001')} /></Campo>
+              <Campo rotulo="Observação" className="col-span-2 sm:col-span-1">
+                <input className={C.input} value={v.obs} onChange={setVol(i, 'obs')} placeholder="EX: VOLUME 003 FALTANTE" />
+              </Campo>
+              <div className="col-span-2 flex items-end justify-end sm:col-span-1">
+                <button
+                  type="button"
+                  onClick={() => setVols((l) => (l.length > 1 ? l.filter((_, j) => j !== i) : [NOVO_VOLUME()]))}
+                  className="rounded-xl border border-slate-600 p-3 text-rose-400 hover:bg-slate-700"
+                  title="Remover volume"
+                  aria-label={`Remover volume ${i + 1}`}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+          ))}
+          <button type="button" onClick={() => setVols((l) => [...l, NOVO_VOLUME()])} className={`${C.botaoSec} flex items-center gap-2`}>
+            <PlusCircle size={14} /> Adicionar volume
+          </button>
+        </div>
+
+        <div className={`${C.caixa} grid grid-cols-2 gap-4 p-4 text-center sm:grid-cols-4`}>
+          {[
+            ['Itens', vols.filter((v) => Object.values(v).some((x) => String(x).trim() !== '')).length, 'text-slate-100'],
+            ['Qtd volumes', fmtNum(t.qtd), 'text-sky-400'],
+            ['Peso total', `${fmtNum(t.peso, 1)} KG`, exped ? 'text-sky-400' : 'text-emerald-400'],
+            ['Cubagem total', `${fmtNum(t.cubagem, 3)} M³`, 'text-slate-100']
+          ].map(([r, val, cor]) => (
+            <div key={r}>
+              <div className="text-[10px] uppercase text-slate-500">{r}</div>
+              <div className={`font-mono text-lg font-bold ${cor}`}>{val}</div>
+            </div>
+          ))}
+        </div>
+        {listaPend.length > 0 && (
+          <p className="text-[11px] text-amber-400">{listaPend.length} {listaPend.length === 1 ? 'pendência' : 'pendências'} — serão listadas ao salvar.</p>
+        )}
+
+        <button type="submit" disabled={salvando} className={`${C.botao} w-full py-4`}>
+          {salvando ? 'A guardar…' : editando ? 'Salvar alterações do manifesto' : exped ? 'Salvar carga expedida' : 'Salvar carga recebida'}
+        </button>
+      </form>
+
+      <div className={`${C.painel} space-y-4 p-5`}>
+        <div className={C.titulo}>
+          <Filter size={14} /> Filtros de carga — Posto CAN BR
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <CamposFiltro f={filtro.rascunho} setF={filtro.setRascunho} aeronaves={opcoesAeronave.map((modelo) => ({ modelo }))} />
+          <Campo rotulo="Recebida / expedida">
+            <select className={C.input} value={tipoFiltro} onChange={(e) => setTipoFiltro(e.target.value)}>
+              <option value="">TODAS AS CARGAS</option>
+              <option value="recebido">SOMENTE RECEBIDAS</option>
+              <option value="expedido">SOMENTE EXPEDIDAS</option>
+            </select>
+          </Campo>
+        </div>
+        <BotoesFiltro filtro={filtro} />
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Caixa rotulo="Manifestos recebidos" valor={`${rec.length} · ${fmtNum(somar(rec, 'qtd_volumes'))} vol.`} />
+        <Caixa rotulo="Peso recebido" valor={`${fmtNum(somar(rec, 'peso_total'), 1)} KG`} destaque />
+        <Caixa rotulo="Manifestos expedidos" valor={`${exp.length} · ${fmtNum(somar(exp, 'qtd_volumes'))} vol.`} />
+        <Caixa rotulo="Peso expedido" valor={`${fmtNum(somar(exp, 'peso_total'), 1)} KG`} destaque />
+      </div>
+
+      <div className={`${C.painel} flex flex-wrap items-center justify-between gap-3 px-5 py-4`}>
+        <h3 className="text-xs font-bold uppercase text-slate-100">Manifestos de carga registados</h3>
+        <span className="font-mono text-[11px] uppercase text-slate-400">{lista.length} registos</span>
+      </div>
+
+      {lista.length === 0 ? (
+        <p className="py-10 text-center text-xs uppercase text-slate-500">Nenhuma carga encontrada.</p>
+      ) : (
+        <>
+          <div className="space-y-3">
+            {pag.itens.map((c) => (
+              <TiraCarga key={c.id} c={c} voo={c.voo_id ? vooPorId[c.voo_id] : null} onEditar={editar} onApagar={onApagar} />
+            ))}
+          </div>
+          <BarraPaginas p={pag} />
+        </>
+      )}
+
+      <Modal
+        dados={alerta}
+        onCancelar={() => setAlerta(null)}
+        onConfirmar={async () => {
+          setAlerta(null);
+          await salvar(pendente.current);
+        }}
+      />
+    </div>
+  );
+}
+
 /* ================================================================
    APLICATIVO PRINCIPAL
    ================================================================ */
@@ -2725,12 +3191,18 @@ const MENU = [
   { id: 'voos', rotulo: 'Painel de Voos', Icone: Database },
   { id: 'adicionar', rotulo: 'Adicionar Voo', Icone: PlusCircle },
   { id: 'desembarque', rotulo: 'Desembarque', Icone: UserCheck },
+  { id: 'carga', rotulo: 'Carga', Icone: Package, carga: true },
   { id: 'aeronaves', rotulo: 'Adicionar Aeronave', Icone: Plane },
   { id: 'relatorio', rotulo: 'Imprimir Relatório', Icone: Printer },
   { id: 'historico', rotulo: 'Histórico', Icone: Clock },
   { id: 'usuarios', rotulo: 'Utilizadores', Icone: Users, admin: true },
   { id: 'lixeira', rotulo: 'Lixeira', Icone: Trash2, admin: true }
 ];
+
+// Quem vê cada aba: o administrador vê tudo; o perfil CARGA vê só as abas marcadas com carga: true;
+// o operador vê as abas que não são de administrador nem exclusivas de carga.
+const podeVer = (m, perfil) =>
+  perfil === 'admin' ? true : perfil === 'carga' ? Boolean(m.carga) : !m.admin && m.id !== 'carga';
 
 // Colunas leves dos voos (as listas de nomes só são buscadas ao editar um voo)
 const VOO_COLS =
@@ -2768,6 +3240,8 @@ export default function App() {
   const [menuAberto, setMenuAberto] = useState(() => window.innerWidth >= 1024);
   const [voos, setVoos] = useState([]);
   const [desembarques, setDesembarques] = useState([]);
+  const [cargas, setCargas] = useState([]);
+  const [cargaPronta, setCargaPronta] = useState(true);
   const [aeronaves, setAeronaves] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
   const [historico, setHistorico] = useState([]);
@@ -2798,6 +3272,14 @@ export default function App() {
         supabase.from('usuarios').select('id,nome,perfil,criado_em,ultimo_acesso').order('nome'),
         supabase.from('historico').select('*').order('criado_em', { ascending: false }).limit(300)
       ]);
+      // A tabela de cargas é buscada à parte: se ainda não existir no Supabase, o resto do sistema continua a funcionar
+      const c = await buscarTudo(() => supabase.from('cargas').select('*').order('data_voo', { ascending: false }).order('criado_em', { ascending: false }).order('id'));
+      if (c.error) {
+        setCargaPronta(false);
+      } else {
+        setCargas(c.data);
+        setCargaPronta(true);
+      }
       if (v.error || d.error || a.error || u.error || h.error) {
         setOnline(false);
         return;
@@ -2829,6 +3311,8 @@ export default function App() {
         tratar((r) => setVoos((l) => mesclar(l, semListas(r), cmpDataVoo)), (id) => setVoos((l) => semId(l, id))))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'desembarques' },
         tratar((r) => setDesembarques((l) => mesclar(l, r, cmpDataVoo)), (id) => setDesembarques((l) => semId(l, id))))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cargas' },
+        tratar((r) => setCargas((l) => mesclar(l, r, cmpDataVoo)), (id) => setCargas((l) => semId(l, id))))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'aeronaves' },
         tratar((r) => setAeronaves((l) => mesclar(l, r, cmpNome)), (id) => setAeronaves((l) => semId(l, id))))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'usuarios' },
@@ -2897,6 +3381,7 @@ export default function App() {
   const ativos = useMemo(() => voos.filter((v) => !v.excluido), [voos]);
   const lixeira = useMemo(() => voos.filter((v) => v.excluido), [voos]);
   const ehAdmin = usuario?.perfil === 'admin';
+  const perfilAtual = usuario?.perfil || 'operador';
   const ultima = historico[0];
 
   /* ---------- ações ---------- */
@@ -2918,6 +3403,7 @@ export default function App() {
   };
   const aplicarVoo = (row) => row && setVoos((l) => mesclar(l, row, cmpDataVoo));
   const aplicarDesemb = (row) => row && setDesembarques((l) => mesclar(l, row, cmpDataVoo));
+  const aplicarCarga = (row) => row && setCargas((l) => mesclar(l, row, cmpDataVoo));
   const aplicarAeronave = (row) => row && setAeronaves((l) => mesclar(l, row, cmpNome));
   const aplicarUsuario = (row) => row && setUsuarios((l) => mesclar(l, row, cmpNome));
   const agora = () => new Date().toISOString();
@@ -3028,6 +3514,31 @@ export default function App() {
         }, () => setDesembarques((l) => semId(l, d.id)))
     });
 
+  const salvarCarga = (dados, id) => {
+    const payload = { ...dados, ...carimbo() };
+    if (id) {
+      const antes = cargas.find((c) => c.id === id);
+      const depois = { ...antes, ...payload };
+      return gravar(supabase.from('cargas').update(payload).eq('id', id).select().single(), 'Carga atualizada.', {
+        acao: 'alterou', tabela: 'cargas', registro_id: id, resumo: resumoCarga(depois), alteracoes: diferencas(antes, depois)
+      }, aplicarCarga);
+    }
+    return gravar(supabase.from('cargas').insert(payload).select().single(), payload.tipo === 'expedido' ? 'Expedição registada.' : 'Recebimento registado.', (row) => ({
+      acao: 'incluiu', tabela: 'cargas', registro_id: row.id, resumo: resumoCarga(row)
+    }), aplicarCarga);
+  };
+
+  const pedirExclusaoCarga = (c) =>
+    setConfirmacao({
+      titulo: 'Excluir carga?',
+      texto: `Excluir o manifesto ${c.manual ? 'MANUAL' : c.manifesto || 'sem número'} (${c.tipo === 'expedido' ? 'expedido' : 'recebido'}) de ${fmtData(c.data_voo)}? Esta ação não pode ser desfeita.`,
+      botao: 'Sim, excluir',
+      aoConfirmar: () =>
+        gravar(supabase.from('cargas').delete().eq('id', c.id), 'Carga excluída.', {
+          acao: 'excluiu', tabela: 'cargas', registro_id: c.id, resumo: resumoCarga(c)
+        }, () => setCargas((l) => semId(l, c.id)))
+    });
+
   const adicionarAeronave = (modelo) =>
     gravar(supabase.from('aeronaves').insert({ modelo }).select().single(), 'Aeronave adicionada.', (row) => ({
       acao: 'incluiu', tabela: 'aeronaves', registro_id: row.id, resumo: modelo
@@ -3093,7 +3604,7 @@ export default function App() {
     const senha_hash = await hashSenha(nome, senha);
     const nomeFinal = nome.trim().toUpperCase();
     return gravar(supabase.from('usuarios').insert({ nome: nomeFinal, senha_hash, perfil }).select('id,nome,perfil,criado_em,ultimo_acesso').single(), 'Utilizador cadastrado.', {
-      acao: 'incluiu', tabela: 'usuarios', resumo: `${nomeFinal} (${perfil === 'admin' ? 'administrador' : 'operador'})`
+      acao: 'incluiu', tabela: 'usuarios', resumo: `${nomeFinal} (${perfil === 'admin' ? 'administrador' : perfil === 'carga' ? 'carga' : 'operador'})`
     }, aplicarUsuario);
   };
   const pedirRemoverUsuario = (u) =>
@@ -3123,7 +3634,7 @@ export default function App() {
   if (!supabaseConfigurado) return <TelaConfig />;
   if (!usuario) return <TelaLogin onEntrar={entrar} onVerificar={verificarSenha} online={online} />;
 
-  const abaAtual = MENU.find((m) => m.id === aba && (!m.admin || ehAdmin)) ? aba : 'dashboard';
+  const abaAtual = MENU.find((m) => m.id === aba && podeVer(m, perfilAtual)) ? aba : perfilAtual === 'carga' ? 'carga' : 'dashboard';
 
   return (
     <>
@@ -3174,7 +3685,7 @@ export default function App() {
               className="flex items-center gap-2 rounded-full border border-slate-500 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-sky-300 hover:bg-slate-700"
               title="Sair"
             >
-              {usuario.nome} ({usuario.perfil === 'admin' ? 'Admin' : 'Operador'}) <LogOut size={14} className="text-rose-400" />
+              {usuario.nome} ({ROTULO_PERFIL[usuario.perfil] || 'Operador'}) <LogOut size={14} className="text-rose-400" />
             </button>
           </div>
         </header>
@@ -3186,7 +3697,7 @@ export default function App() {
           {menuAberto && (
             <aside className="absolute left-0 top-0 z-30 flex h-full w-60 shrink-0 flex-col justify-between border-r border-slate-600 bg-[#252b34] p-3 lg:static">
               <nav className="space-y-1">
-                {MENU.filter((m) => !m.admin || ehAdmin).map(({ id, rotulo, Icone }) => (
+                {MENU.filter((m) => podeVer(m, perfilAtual)).map(({ id, rotulo, Icone }) => (
                   <button
                     key={id}
                     onClick={() => ir(id)}
@@ -3238,6 +3749,17 @@ export default function App() {
                     aeronaves={aeronaves}
                     onSalvar={salvarDesemb}
                     onApagar={pedirExclusaoDesemb}
+                    avisar={avisar}
+                  />
+                )}
+                {abaAtual === 'carga' && (
+                  <TelaCarga
+                    cargas={cargas}
+                    voos={ativos}
+                    aeronaves={aeronaves}
+                    pronta={cargaPronta}
+                    onSalvar={salvarCarga}
+                    onApagar={pedirExclusaoCarga}
                     avisar={avisar}
                   />
                 )}

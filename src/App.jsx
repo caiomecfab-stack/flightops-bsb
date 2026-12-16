@@ -311,7 +311,7 @@ const diferencas = (antes, depois) => {
 const resumoVoo = (v) => `${v.aeronave} · ${fmtData(v.data_voo)}${v.matricula ? ` · ${v.matricula}` : ''}`;
 const resumoDesemb = (d) => `${d.aeronave} · ${fmtData(d.data_voo)} · ${d.desembarcados} desemb.`;
 const resumoCarga = (c) => `${c.tipo === 'expedido' ? 'Expedido' : 'Recebido'} · ${c.aeronave} · ${fmtData(c.data_voo)} · ${c.manual ? 'MANUAL' : c.manifesto || 'S/ Nº'}`;
-const ROTULO_TABELA = { voos: 'voo', desembarques: 'desembarque', aeronaves: 'aeronave', usuarios: 'utilizador', cargas: 'carga' };
+const ROTULO_TABELA = { voos: 'voo', desembarques: 'desembarque', aeronaves: 'aeronave', usuarios: 'utilizador', cargas: 'carga', estatistica_mensal: 'prestação de contas' };
 const ROTULO_PERFIL = { admin: 'Admin', operador: 'Operador', carga: 'Carga' };
 const COR_ACAO = {
   incluiu: 'border-emerald-700 text-emerald-400',
@@ -3183,6 +3183,330 @@ function TelaCarga({ cargas, voos, aeronaves, pronta, onSalvar, onApagar, avisar
   );
 }
 
+/* ---------------------------------------------------------------
+   PRESTAÇÃO DE CONTAS — missões, PAX e carga mês a mês, comparando anos
+   Missões, PAX e Carga (planilha) vêm da tabela estatistica_mensal (editável aqui).
+   Manifestos e peso de carga são calculados da aba Carga.
+   --------------------------------------------------------------- */
+const MESES_CURTOS = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
+const INDICADORES = [
+  { id: 'missoes', rotulo: 'Número de missões', unidade: '', fonte: 'estat' },
+  { id: 'pax', rotulo: 'Passageiros (PAX)', unidade: '', fonte: 'estat' },
+  { id: 'carga', rotulo: 'Carga', unidade: '', fonte: 'estat' },
+  { id: 'manifestos', rotulo: 'Manifestos de carga (recebidos + expedidos)', unidade: '', fonte: 'carga' },
+  { id: 'peso', rotulo: 'Peso de carga movimentado', unidade: 't', fonte: 'carga' }
+];
+const COR_ANO_A = '#7b8794';
+const COR_ANO_B = '#38bdf8';
+
+// Valor muito acima do normal do ano (mais de 4× a mediana) fica destacado para conferência
+const valorSuspeito = (valor, serie) => {
+  const v = serie.filter((x) => x > 0).sort((a, b) => a - b);
+  if (v.length < 4 || !(valor > 0)) return false;
+  const mediana = v[Math.floor(v.length / 2)];
+  return valor > mediana * 4;
+};
+
+function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = false }) {
+  const ref = useRef(null);
+  const [largura, setLargura] = useState(720);
+  useEffect(() => {
+    if (!ref.current) return undefined;
+    const ro = new ResizeObserver(([e]) => setLargura(Math.max(320, Math.floor(e.contentRect.width))));
+    ro.observe(ref.current);
+    return () => ro.disconnect();
+  }, []);
+  const H = 260, pl = 46, pb = 26, pt = 18;
+  const max = Math.max(1, ...serieA, ...serieB) * 1.12;
+  const passo = (largura - pl - 6) / 12;
+  const bw = Math.max(5, Math.min(22, passo * 0.34));
+  const y = (v) => pt + (H - pt - pb) * (1 - v / max);
+  const fmt = (v) => fmtNum(v, unidade === 't' ? 1 : 0);
+  const totA = serieA.reduce((a, b) => a + b, 0);
+  const totB = serieB.reduce((a, b) => a + b, 0);
+  const varPct = totA ? ((totB - totA) / totA) * 100 : null;
+  const corGrade = claro ? '#cbd5e1' : 'rgba(100,116,139,0.35)';
+  const corTexto = claro ? '#334155' : '#94a3b8';
+  const corValor = claro ? '#0f172a' : '#e2e8f0';
+  return (
+    <div className={claro ? 'break-inside-avoid rounded-xl border border-slate-300 p-4' : `${C.painel} space-y-3 p-5`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className={claro ? 'text-sm font-extrabold uppercase text-slate-900' : C.titulo}>
+          {!claro && <BarChart3 size={14} />} {titulo} — {anoA} × {anoB}
+        </div>
+        <div className={`flex flex-wrap gap-4 font-mono text-[11px] uppercase ${claro ? 'text-slate-600' : 'text-slate-400'}`}>
+          <span>{anoA}: <b className={claro ? 'text-slate-900' : 'text-slate-100'}>{fmt(totA)}{unidade ? ` ${unidade}` : ''}</b></span>
+          <span>{anoB}: <b className={claro ? 'text-slate-900' : 'text-sky-300'}>{fmt(totB)}{unidade ? ` ${unidade}` : ''}</b></span>
+          {varPct !== null && (
+            <span className={varPct >= 0 ? (claro ? 'text-emerald-700' : 'text-emerald-400') : claro ? 'text-rose-700' : 'text-rose-400'}>
+              {varPct >= 0 ? '+' : ''}{fmtNum(varPct, 1)}%
+            </span>
+          )}
+        </div>
+      </div>
+      <div ref={ref} className="w-full">
+        <svg width={largura} height={H} viewBox={`0 0 ${largura} ${H}`} role="img" aria-label={`${titulo} ${anoA} e ${anoB}`}>
+          {[0, 1, 2, 3, 4].map((k) => {
+            const v = (max / 4) * k;
+            return (
+              <g key={k}>
+                <line x1={pl} x2={largura - 4} y1={y(v)} y2={y(v)} stroke={corGrade} />
+                <text x={pl - 6} y={y(v) + 3} textAnchor="end" fontSize="10" fill={corTexto} fontFamily="ui-monospace, monospace">{fmt(v)}</text>
+              </g>
+            );
+          })}
+          {MESES_CURTOS.map((m, i) => {
+            const x = pl + passo * i + passo / 2;
+            const a = serieA[i] || 0;
+            const b = serieB[i] || 0;
+            return (
+              <g key={m}>
+                <rect x={x - bw - 1} y={y(a)} width={bw} height={Math.max(0, y(0) - y(a))} rx="3" fill={COR_ANO_A}>
+                  <title>{`${m}/${anoA}: ${fmt(a)}`}</title>
+                </rect>
+                <rect x={x + 1} y={y(b)} width={bw} height={Math.max(0, y(0) - y(b))} rx="3" fill={COR_ANO_B}>
+                  <title>{`${m}/${anoB}: ${fmt(b)}`}</title>
+                </rect>
+                {passo > 40 && b > 0 && (
+                  <text x={x + 1 + bw / 2} y={y(b) - 4} textAnchor="middle" fontSize="9" fill={corValor} fontFamily="ui-monospace, monospace">{fmt(b)}</text>
+                )}
+                <text x={x} y={H - 8} textAnchor="middle" fontSize="10" fill={corTexto} fontFamily="ui-monospace, monospace">{m}</text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      <div className={`flex flex-wrap gap-4 text-[11px] uppercase ${claro ? 'text-slate-600' : 'text-slate-400'}`}>
+        <span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm" style={{ background: COR_ANO_A }} /> {anoA}</span>
+        <span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm" style={{ background: COR_ANO_B }} /> {anoB}</span>
+      </div>
+    </div>
+  );
+}
+
+function TelaPrestacao({ estat, pronta, cargas, onSalvar }) {
+  const anoAtual = Number(hoje().slice(0, 4));
+  const anosCarga = useMemo(() => [...new Set(cargas.map((c) => Number(String(c.data_voo).slice(0, 4))))], [cargas]);
+  const anos = useMemo(
+    () => [...new Set([...estat.map((e) => e.ano), ...anosCarga, anoAtual])].filter(Boolean).sort((a, b) => a - b),
+    [estat, anosCarga, anoAtual]
+  );
+  const [anoB, setAnoB] = useState(anoAtual);
+  const [anoA, setAnoA] = useState(anoAtual - 1);
+  const [mostrar, setMostrar] = useState(['missoes', 'pax', 'carga', 'manifestos', 'peso']);
+  const [anoEdicao, setAnoEdicao] = useState(anoAtual);
+  const [grade, setGrade] = useState({});
+  const [salvando, setSalvando] = useState(false);
+
+  const serie = useCallback(
+    (ind, ano) => {
+      const def = INDICADORES.find((i) => i.id === ind);
+      if (def.fonte === 'estat') {
+        return MESES_CURTOS.map((_, m) => Number(estat.find((e) => e.ano === ano && e.mes === m + 1)?.[ind]) || 0);
+      }
+      const doAno = cargas.filter((c) => String(c.data_voo).startsWith(`${ano}-`));
+      return MESES_CURTOS.map((_, m) => {
+        const doMes = doAno.filter((c) => Number(String(c.data_voo).slice(5, 7)) === m + 1);
+        return ind === 'manifestos' ? doMes.length : Math.round(somar(doMes, 'peso_total') / 100) / 10;
+      });
+    },
+    [estat, cargas]
+  );
+
+  // Grade de edição do ano escolhido
+  useEffect(() => {
+    const g = {};
+    MESES_CURTOS.forEach((_, m) => {
+      const e = estat.find((x) => x.ano === anoEdicao && x.mes === m + 1) || {};
+      g[m + 1] = { missoes: e.missoes ?? '', pax: e.pax ?? '', carga: e.carga ?? '' };
+    });
+    setGrade(g);
+  }, [estat, anoEdicao]);
+  const setCel = (mes, campo) => (e) => setGrade((g) => ({ ...g, [mes]: { ...g[mes], [campo]: e.target.value } }));
+  const salvarGrade = async () => {
+    setSalvando(true);
+    const linhas = Object.entries(grade)
+      .filter(([, v]) => v.missoes !== '' || v.pax !== '' || v.carga !== '')
+      .map(([mes, v]) => ({
+        ano: anoEdicao,
+        mes: Number(mes),
+        missoes: v.missoes === '' ? null : Number(v.missoes),
+        pax: v.pax === '' ? null : Number(v.pax),
+        carga: v.carga === '' ? null : Number(v.carga)
+      }));
+    await onSalvar(anoEdicao, linhas);
+    setSalvando(false);
+  };
+
+  const graficos = (claro) =>
+    INDICADORES.filter((i) => mostrar.includes(i.id)).map((i) => (
+      <GraficoAnual
+        key={i.id}
+        titulo={i.rotulo}
+        unidade={i.unidade}
+        anoA={anoA}
+        anoB={anoB}
+        serieA={serie(i.id, anoA)}
+        serieB={serie(i.id, anoB)}
+        claro={claro}
+      />
+    ));
+
+  const suspeitos = [];
+  anos.forEach((ano) =>
+    ['missoes', 'pax', 'carga'].forEach((ind) => {
+      const s = serie(ind, ano);
+      s.forEach((v, m) => {
+        if (valorSuspeito(v, s)) suspeitos.push(`${INDICADORES.find((x) => x.id === ind).rotulo} de ${MESES_CURTOS[m]}/${ano}: ${fmtNum(v)}`);
+      });
+    })
+  );
+
+  const relatorio = (
+    <div className="space-y-4 rounded-2xl bg-white p-8 text-slate-900 print:rounded-none print:p-0">
+      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-900 pb-4">
+        <div>
+          <h2 className="text-2xl font-extrabold uppercase">Comando da Aeronáutica</h2>
+          <p className="text-sm font-bold uppercase">Base Aérea de Brasília — Posto CAN BR</p>
+          <p className="text-xs uppercase text-slate-500">Prestação de contas — {anoA} × {anoB}</p>
+        </div>
+        <div className="text-right font-mono text-[11px] uppercase text-slate-500">Emitido em: {fmtData(hoje())}</div>
+      </div>
+      <div className="grid grid-cols-1 gap-4">{graficos(true)}</div>
+      <div className="mt-10 flex items-end justify-between border-t border-slate-300 pt-4 text-[11px] uppercase">
+        <div>
+          <div className="mb-1 w-64 border-b border-slate-900" />
+          <b>Chefe do Posto CAN BR (SBBR)</b>
+        </div>
+        <span className="text-slate-500">Sistema PCAN-BR — Controlo operacional</span>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6">
+      {!pronta && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-700 bg-amber-950/30 px-4 py-3 text-xs text-amber-300">
+          <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+          <span>
+            A tabela <b className="font-mono">estatistica_mensal</b> ainda não existe no Supabase. Execute o ficheiro{' '}
+            <b className="font-mono">supabase/prestacao.sql</b> no SQL Editor para carregar missões, PAX e carga. Os gráficos de manifestos e peso já funcionam.
+          </span>
+        </div>
+      )}
+
+      <div className={`${C.painel} space-y-4 p-5`}>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-600 pb-4">
+          <div className={C.titulo}>
+            <FileText size={15} /> Prestação de contas — Posto CAN BR
+          </div>
+          <button onClick={() => window.print()} className={`${C.botao} flex items-center gap-2`}>
+            <Printer size={14} /> Imprimir / Exportar PDF
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Campo rotulo="Ano de comparação">
+            <select className={C.input} value={anoA} onChange={(e) => setAnoA(Number(e.target.value))}>
+              {anos.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </Campo>
+          <Campo rotulo="Ano de referência">
+            <select className={C.input} value={anoB} onChange={(e) => setAnoB(Number(e.target.value))}>
+              {anos.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </Campo>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-600 pt-4">
+          <span className="text-[11px] font-bold uppercase text-slate-400">Gráficos:</span>
+          {INDICADORES.map((i) => {
+            const on = mostrar.includes(i.id);
+            return (
+              <button
+                key={i.id}
+                type="button"
+                onClick={() => setMostrar((l) => (on ? l.filter((x) => x !== i.id) : INDICADORES.map((x) => x.id).filter((x) => x === i.id || l.includes(x))))}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold uppercase transition ${
+                  on ? 'border-sky-500 bg-sky-900/60 text-sky-100' : 'border-slate-500 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {i.rotulo}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {suspeitos.length > 0 && (
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-1 rounded-xl border border-amber-900/60 bg-amber-950/20 px-4 py-3 text-[11px] text-amber-300">
+          <span className="flex items-center gap-1 font-bold uppercase">
+            <AlertTriangle size={13} /> Conferir (muito acima do normal):
+          </span>
+          {suspeitos.map((t) => <span key={t}>• {t}</span>)}
+        </div>
+      )}
+
+      <div className="space-y-6">{graficos(false)}</div>
+
+      <div className={`${C.painel} space-y-4 p-5`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={C.titulo}>
+            <Pencil size={14} /> Lançar números mensais (missões, PAX e carga)
+          </div>
+          <div className="flex items-center gap-2">
+            <select className="rounded-lg border border-slate-500 bg-[#1e242c] px-2 py-1.5 text-[11px] uppercase text-slate-300" value={anoEdicao} onChange={(e) => setAnoEdicao(Number(e.target.value))}>
+              {[...new Set([...anos, anoAtual + 1])].sort((a, b) => a - b).map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[520px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-600 text-[10px] uppercase text-slate-400">
+                <th className="px-2 py-2">Mês</th>
+                <th className="px-2 py-2">Missões</th>
+                <th className="px-2 py-2">PAX</th>
+                <th className="px-2 py-2">Carga</th>
+              </tr>
+            </thead>
+            <tbody>
+              {MESES_CURTOS.map((m, i) => {
+                const g = grade[i + 1] || { missoes: '', pax: '', carga: '' };
+                return (
+                  <tr key={m} className="border-b border-slate-600/60">
+                    <td className="px-2 py-1.5 font-mono font-bold text-sky-400">{m}</td>
+                    {['missoes', 'pax', 'carga'].map((campo) => {
+                      const s = serie(campo, anoEdicao);
+                      const alerta = valorSuspeito(Number(g[campo]), s);
+                      return (
+                        <td key={campo} className="px-2 py-1.5">
+                          <input
+                            type="number"
+                            min="0"
+                            inputMode="numeric"
+                            className={`${C.input} py-2 ${alerta ? 'border-amber-500 text-amber-300' : ''}`}
+                            value={g[campo]}
+                            onChange={setCel(i + 1, campo)}
+                            placeholder="—"
+                          />
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <button onClick={salvarGrade} disabled={salvando || !pronta} className={`${C.botao} w-full`}>
+          {salvando ? 'A guardar…' : `Salvar números de ${anoEdicao}`}
+        </button>
+      </div>
+
+      {createPortal(<div className="print-only">{relatorio}</div>, document.body)}
+    </div>
+  );
+}
+
 /* ================================================================
    APLICATIVO PRINCIPAL
    ================================================================ */
@@ -3194,6 +3518,7 @@ const MENU = [
   { id: 'carga', rotulo: 'Carga', Icone: Package, carga: true },
   { id: 'aeronaves', rotulo: 'Adicionar Aeronave', Icone: Plane },
   { id: 'relatorio', rotulo: 'Imprimir Relatório', Icone: Printer },
+  { id: 'prestacao', rotulo: 'Prestação de Contas', Icone: FileText, admin: true },
   { id: 'historico', rotulo: 'Histórico', Icone: Clock },
   { id: 'usuarios', rotulo: 'Utilizadores', Icone: Users, admin: true },
   { id: 'lixeira', rotulo: 'Lixeira', Icone: Trash2, admin: true }
@@ -3242,6 +3567,8 @@ export default function App() {
   const [desembarques, setDesembarques] = useState([]);
   const [cargas, setCargas] = useState([]);
   const [cargaPronta, setCargaPronta] = useState(true);
+  const [estat, setEstat] = useState([]);
+  const [estatPronta, setEstatPronta] = useState(true);
   const [aeronaves, setAeronaves] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
   const [historico, setHistorico] = useState([]);
@@ -3279,6 +3606,14 @@ export default function App() {
       } else {
         setCargas(c.data);
         setCargaPronta(true);
+      }
+      // Números mensais da prestação de contas (tabela à parte, como a de cargas)
+      const e = await supabase.from('estatistica_mensal').select('*').order('ano').order('mes');
+      if (e.error) {
+        setEstatPronta(false);
+      } else {
+        setEstat(e.data);
+        setEstatPronta(true);
       }
       if (v.error || d.error || a.error || u.error || h.error) {
         setOnline(false);
@@ -3528,6 +3863,19 @@ export default function App() {
     }), aplicarCarga);
   };
 
+  const salvarEstat = async (ano, linhas) => {
+    if (!linhas.length) {
+      avisar('Preencha pelo menos um mês.', 'erro');
+      return false;
+    }
+    return gravar(
+      supabase.from('estatistica_mensal').upsert(linhas.map((l) => ({ ...l, ...carimbo() })), { onConflict: 'ano,mes' }).select(),
+      `Números de ${ano} salvos.`,
+      { acao: 'alterou', tabela: 'estatistica_mensal', resumo: `Prestação de contas ${ano}: ${linhas.length} meses atualizados` },
+      (rows) => rows && setEstat((l) => [...l.filter((x) => !(x.ano === ano && rows.some((r) => r.mes === x.mes))), ...rows].sort((a, b) => a.ano - b.ano || a.mes - b.mes))
+    );
+  };
+
   const pedirExclusaoCarga = (c) =>
     setConfirmacao({
       titulo: 'Excluir carga?',
@@ -3763,6 +4111,7 @@ export default function App() {
                     avisar={avisar}
                   />
                 )}
+                {abaAtual === 'prestacao' && <TelaPrestacao estat={estat} pronta={estatPronta} cargas={cargas} onSalvar={salvarEstat} />}
                 {abaAtual === 'aeronaves' && <TelaAeronaves aeronaves={aeronaves} onAdicionar={adicionarAeronave} onEditar={editarAeronave} onRemover={pedirRemoverAeronave} />}
                 {abaAtual === 'relatorio' && <TelaRelatorio voos={ativos} desembarques={desembarques} aeronaves={aeronaves} />}
                 {abaAtual === 'historico' && <TelaHistorico historico={historico} />}

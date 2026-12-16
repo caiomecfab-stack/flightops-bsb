@@ -3197,8 +3197,12 @@ const INDICADORES = [
   { id: 'manifestos', rotulo: 'Manifestos de carga (recebidos + expedidos)', unidade: '', fonte: 'carga' },
   { id: 'carga', rotulo: 'Carga (planilha)', unidade: '', fonte: 'estat' }
 ];
-const COR_ANO_A = '#8b97a8';
-const COR_ANO_B = '#0284c7';
+// Paleta no estilo The Economist: azul forte para o ano de referência, azul-acinzentado claro para comparação
+const COR_ANO_A = '#a8c5d6';
+const COR_ANO_B = '#006ba2';
+const COR_ANO_B_ESCURO = '#00466b';
+const COR_ALTA = '#2e8b57';
+const COR_QUEDA = '#d1352b';
 
 // Valor muito acima do normal do ano (mais de 4× a mediana) fica destacado para conferência
 const valorSuspeito = (valor, serie) => {
@@ -3223,35 +3227,36 @@ const acumular = (s) => s.reduce((acc, v, i) => [...acc, (acc[i - 1] || 0) + v],
 const contarMissoesCarga = (lista) =>
   new Set(lista.map((c) => `${c.data_voo}|${(c.matricula || '').trim() || (c.aeronave || '').trim()}`)).size;
 
-// Gera um PNG do gráfico (título + gráfico + legenda), sem os cartões de totais
-const pngDoGrafico = (svgEl, titulo, legenda) =>
+// Gera um PNG exatamente do SVG do gráfico (título, legenda, barras e fonte já estão dentro dele)
+const pngDoGrafico = (svgEl) =>
   new Promise((resolve, reject) => {
-    const w = svgEl.viewBox.baseVal.width || Number(svgEl.getAttribute('data-largura'));
-    const h = svgEl.viewBox.baseVal.height || Number(svgEl.getAttribute('height'));
-    const topo = 44, rodape = 36, escala = 2;
-    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    let lx = 16;
-    const itens = legenda.map(([rot, cor]) => {
-      const g = `<rect x="${lx}" y="${topo + h + 12}" width="12" height="12" rx="2" fill="${cor}"/><text x="${lx + 18}" y="${topo + h + 22}" font-size="12" fill="#334155" font-family="Arial, sans-serif">${esc(rot)}</text>`;
-      lx += 30 + String(rot).length * 8;
-      return g;
-    }).join('');
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${topo + h + rodape}" viewBox="0 0 ${w} ${topo + h + rodape}">
-      <rect width="100%" height="100%" fill="#ffffff"/>
-      <text x="16" y="28" font-size="15" font-weight="700" fill="#0f172a" font-family="Arial, sans-serif">${esc(titulo)}</text>
-      <g transform="translate(0,${topo})">${svgEl.innerHTML}</g>${itens}</svg>`;
+    const w = svgEl.viewBox.baseVal.width;
+    const h = svgEl.viewBox.baseVal.height;
+    const escala = 2;
+    const margem = 28;
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute('width', w);
+    clone.setAttribute('height', h);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.querySelectorAll('[style]').forEach((el) => {
+      el.style.transform = 'none';
+      el.style.opacity = '';
+      el.style.transition = 'none';
+    });
     const img = new Image();
     img.onload = () => {
       const cv = document.createElement('canvas');
-      cv.width = w * escala;
-      cv.height = (topo + h + rodape) * escala;
+      cv.width = (w + margem * 2) * escala;
+      cv.height = (h + margem * 2) * escala;
       const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.scale(escala, escala);
-      ctx.drawImage(img, 0, 0);
+      ctx.drawImage(img, margem, margem);
       cv.toBlob((b) => (b ? resolve(b) : reject(new Error('png'))), 'image/png');
     };
     img.onerror = reject;
-    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`;
   });
 
 const baixarBlob = (blob, nome) => {
@@ -3277,85 +3282,11 @@ function BotaoSeg({ ativo, onClick, children, titulo }) {
   );
 }
 
-// Número que "conta" até o valor final (efeito nos cartões)
-function useContagem(alvo, ligado = true) {
-  const [v, setV] = useState(ligado ? 0 : alvo);
-  const ant = useRef(0);
-  useEffect(() => {
-    if (!ligado) {
-      setV(alvo);
-      return undefined;
-    }
-    const de = ant.current;
-    const t0 = performance.now();
-    let id;
-    const passo = (t) => {
-      const k = Math.min(1, (t - t0) / 700);
-      const e = 1 - (1 - k) ** 3;
-      setV(de + (alvo - de) * e);
-      if (k < 1) id = requestAnimationFrame(passo);
-      else ant.current = alvo;
-    };
-    id = requestAnimationFrame(passo);
-    return () => cancelAnimationFrame(id);
-  }, [alvo, ligado]);
-  return v;
-}
-
-// Curva suave que não "passa" dos pontos (monotônica)
-const curvaSuave = (pts) => {
-  if (pts.length < 2) return '';
-  const n = pts.length;
-  const dx = [], m = [], t = [];
-  for (let i = 0; i < n - 1; i++) {
-    dx[i] = pts[i + 1][0] - pts[i][0];
-    m[i] = (pts[i + 1][1] - pts[i][1]) / dx[i];
-  }
-  t[0] = m[0];
-  t[n - 1] = m[n - 2];
-  for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
-  let d = `M${pts[0][0]},${pts[0][1]}`;
-  for (let i = 0; i < n - 1; i++) {
-    const h = dx[i] / 3;
-    d += ` C${pts[i][0] + h},${pts[i][1] + t[i] * h} ${pts[i + 1][0] - h},${pts[i + 1][1] - t[i + 1] * h} ${pts[i + 1][0]},${pts[i + 1][1]}`;
-  }
-  return d;
-};
-
-// Barra com cantos arredondados só em cima (ou embaixo, se negativa)
-const caminhoBarra = (x, y0, w, y1) => {
-  const h = Math.abs(y1 - y0);
-  if (h < 0.5) return '';
-  const r = Math.min(5, w / 2, h);
-  if (y1 < y0) return `M${x},${y0} V${y1 + r} Q${x},${y1} ${x + r},${y1} H${x + w - r} Q${x + w},${y1} ${x + w},${y1 + r} V${y0} Z`;
-  return `M${x},${y0} V${y1 - r} Q${x},${y1} ${x + r},${y1} H${x + w - r} Q${x + w},${y1} ${x + w},${y1 - r} V${y0} Z`;
-};
-
-function Sparkline({ serie, cor }) {
-  const max = Math.max(1, ...serie);
-  const pts = serie.map((v, i) => [2 + (i * 76) / 11, 22 - (v / max) * 18]);
-  return (
-    <svg width="80" height="24" className="shrink-0">
-      <path d={`${curvaSuave(pts)} L78,24 L2,24 Z`} fill={cor} opacity="0.12" />
-      <path d={curvaSuave(pts)} fill="none" stroke={cor} strokeWidth="1.5" />
-    </svg>
-  );
-}
-
-function CartaoKpi({ rotulo, valor, casas = 0, sufixo = '', prefixo = '', cor = 'text-slate-900', extra, animar }) {
-  const v = useContagem(valor, animar);
-  return (
-    <div className="group relative min-w-[130px] flex-1 overflow-hidden rounded-xl border border-slate-200 bg-gradient-to-br from-white to-slate-50 px-3.5 py-2.5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md">
-      <div className="text-[9px] font-bold uppercase tracking-wider text-slate-500">{rotulo}</div>
-      <div className="flex items-end justify-between gap-2">
-        <div className={`font-mono text-lg font-bold leading-tight ${cor}`}>
-          {prefixo}{fmtNum(v, casas)}{sufixo}
-        </div>
-        {extra}
-      </div>
-    </div>
-  );
-}
+/* Gráfico no padrão das grandes redações (The Economist, Financial Times, Datawrapper):
+   fundo branco, barras retas e sólidas, título + linha de conclusão, eixo à direita,
+   só linhas horizontais leves, rótulos diretos e fonte no rodapé. Tudo fica dentro do SVG,
+   então "Copiar" leva exatamente o que se vê. */
+const FONTE_GRAF = "Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
 function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = false, ampliado = false, onFechar }) {
   const ref = useRef(null);
@@ -3363,9 +3294,7 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
   const [largura, setLargura] = useState(720);
   const [tipo, setTipo] = useState('barras');
   const [acumulado, setAcumulado] = useState(false);
-  const [ocultos, setOcultos] = useState([]);
   const [foco, setFoco] = useState(null);
-  const [fixo, setFixo] = useState(null);
   const [montado, setMontado] = useState(claro);
   const [copia, setCopia] = useState('');
   const [grande, setGrande] = useState(false);
@@ -3389,337 +3318,262 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
     return () => window.removeEventListener('keydown', esc);
   }, [ampliado, onFechar]);
 
-  const ativo = foco !== null ? foco : fixo;
   const casas = unidade === 't' ? 1 : 0;
   const fmt = (v) => fmtNum(v, casas);
   const comUn = (v) => `${fmt(v)}${unidade ? ` ${unidade}` : ''}`;
   const sA = acumulado ? acumular(serieA) : serieA;
   const sB = acumulado ? acumular(serieB) : serieB;
   const dif = sB.map((b, i) => b - (sA[i] || 0));
-  const verA = !ocultos.includes('A');
-  const verB = !ocultos.includes('B');
   const totA = serieA.reduce((a, b) => a + b, 0);
   const totB = serieB.reduce((a, b) => a + b, 0);
   const varPct = totA ? ((totB - totA) / totA) * 100 : null;
-  const mesesB = serieB.filter((v) => v > 0);
-  const mediaB = mesesB.length ? totB / mesesB.length : 0;
-  const melhor = mesesB.length ? serieB.indexOf(Math.max(...serieB)) : -1;
+  const estreito = largura < 560;
 
-  const H = claro ? 250 : ampliado ? Math.max(380, Math.min(560, (typeof window !== 'undefined' ? window.innerHeight : 800) - 330)) : 320;
-  const pl = 50, pr = 14, pt = 26, pb = 32;
-  const passo = (largura - pl - pr) / 12;
+  // Linha de conclusão (como o subtítulo das reportagens)
+  const conclusao =
+    varPct === null
+      ? `Total de ${anoB}: ${comUn(totB)}`
+      : `${anoB} somou ${comUn(totB)}, ${varPct >= 0 ? 'alta' : 'queda'} de ${fmtNum(Math.abs(varPct), 1)}% sobre ${anoA} (${comUn(totA)})`;
+  const tituloSvg = `${titulo}${acumulado ? ', acumulado no ano' : ', por mês'}${tipo === 'diferenca' ? ` — diferença ${anoB} × ${anoA}` : ''}`;
+
+  // Geometria
+  const topoCab = estreito ? 112 : 96;
+  const H = claro ? 380 : ampliado ? Math.max(460, Math.min(640, (typeof window !== 'undefined' ? window.innerHeight : 800) - 200)) : 420;
+  const pl = 4, pr = estreito ? 40 : 48, pt = topoCab + 16, pb = 46;
+  const larguraPlot = largura - pl - pr;
+  const passo = larguraPlot / 12;
   const xc = (i) => pl + passo * i + passo / 2;
-
-  // Escala: normal (0..topo) ou diferença (-lim..+lim)
   let y, marcas;
   if (tipo === 'diferenca') {
-    const lim = escalaEixo(Math.max(1, ...dif.map(Math.abs)) * 1.15);
-    const yy = (v) => pt + (H - pt - pb) * (0.5 - v / (2 * lim.topo));
-    y = yy;
+    const lim = escalaEixo(Math.max(1, ...dif.map(Math.abs)) * 1.12);
+    y = (v) => pt + (H - pt - pb) * (0.5 - v / (2 * lim.topo));
     marcas = [];
     for (let v = -lim.topo; v <= lim.topo + 1e-9; v += lim.passo) marcas.push(v);
   } else {
-    const visiveis = [...(verA ? sA : []), ...(verB ? sB : []), 0];
-    const esc = escalaEixo(Math.max(...visiveis));
+    const esc = escalaEixo(Math.max(1, ...sA, ...sB));
     y = (v) => pt + (H - pt - pb) * (1 - v / esc.topo);
     marcas = [];
     for (let v = 0; v <= esc.topo + 1e-9; v += esc.passo) marcas.push(v);
   }
-  const bw = Math.max(6, Math.min(26, passo * (verA && verB ? 0.33 : 0.5)));
-  const uid = `${titulo.replace(/\W/g, '')}${ampliado ? 'g' : ''}${claro ? 'c' : ''}`;
-  const pontos = (s) => s.map((v, i) => [xc(i), y(v)]);
-
-  const anim = (atraso, origem = 'bottom') => ({
+  const grupo = Math.min(passo * 0.72, 64);
+  const bw = (grupo - 2) / 2;
+  const tr = (atraso) => (claro ? 'none' : `transform 450ms cubic-bezier(.25,.8,.25,1) ${atraso}ms`);
+  const cresce = (atraso, origem = 'bottom') => ({
     transformBox: 'fill-box',
     transformOrigin: origem,
     transform: montado ? 'scaleY(1)' : 'scaleY(0)',
-    transition: claro ? 'none' : `transform 700ms cubic-bezier(.34,1.3,.5,1) ${atraso}ms`
+    transition: tr(atraso)
   });
+  const rotuloMes = (m) => (passo < 30 ? m[0] : m.charAt(0) + m.slice(1).toLowerCase());
 
   const moverFoco = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const i = Math.floor(((e.clientX - r.left) * (largura / r.width) - pl) / passo);
-    setFoco(i >= 0 && i < 12 ? i : null);
+    const px = (e.clientX - r.left) * (largura / r.width);
+    const py = (e.clientY - r.top) * (H / r.height);
+    const i = Math.floor((px - pl) / passo);
+    setFoco(py > pt - 10 && i >= 0 && i < 12 ? i : null);
   };
   const teclado = (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      const atual = ativo === null ? (e.key === 'ArrowRight' ? -1 : 12) : ativo;
-      setFixo(Math.min(11, Math.max(0, atual + (e.key === 'ArrowRight' ? 1 : -1))));
+      const atual = foco === null ? (e.key === 'ArrowRight' ? -1 : 12) : foco;
+      setFoco(Math.min(11, Math.max(0, atual + (e.key === 'ArrowRight' ? 1 : -1))));
     }
-    if (e.key === 'Escape') setFixo(null);
+    if (e.key === 'Escape') setFoco(null);
   };
-  const alternar = (s) => setOcultos((o) => (o.includes(s) ? o.filter((x) => x !== s) : [...o, s]));
 
-  const tituloPng = `${titulo} — ${anoA} × ${anoB}${acumulado ? ' (acumulado)' : ''}${tipo === 'diferenca' ? ' (diferença)' : ''}`;
-  const legendaPng = tipo === 'diferenca'
-    ? [[`Aumento ${anoB} × ${anoA}`, '#10b981'], ['Queda', '#f43f5e']]
-    : [[anoA, COR_ANO_A, verA], [anoB, COR_ANO_B, verB]].filter((l) => l[2]).map(([a, c]) => [String(a), c]);
+  const nomeArquivo = `${titulo} ${anoA}x${anoB}${acumulado ? ' acumulado' : ''}${tipo === 'diferenca' ? ' diferenca' : ''}`;
   const avisar = (t) => {
     setCopia(t);
     setTimeout(() => setCopia(''), 2500);
   };
-  const semFoco = () => {
+  const preparar = async () => {
     setFoco(null);
-    setFixo(null);
+    setMontado(true);
+    await new Promise((r) => setTimeout(r, 40));
   };
   const copiar = async () => {
-    semFoco();
-    await new Promise((r) => setTimeout(r, 30));
-    const blob = pngDoGrafico(svgRef.current, tituloPng, legendaPng);
+    await preparar();
+    const blob = pngDoGrafico(svgRef.current);
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       avisar('Copiado! Cole com Ctrl+V');
     } catch {
-      baixarBlob(await blob, `${tituloPng}.png`);
+      baixarBlob(await blob, `${nomeArquivo}.png`);
       avisar('Navegador não deixou copiar: imagem baixada');
     }
   };
   const baixar = async () => {
-    semFoco();
-    await new Promise((r) => setTimeout(r, 30));
-    baixarBlob(await pngDoGrafico(svgRef.current, tituloPng, legendaPng), `${tituloPng}.png`);
+    await preparar();
+    baixarBlob(await pngDoGrafico(svgRef.current), `${nomeArquivo}.png`);
   };
 
-  const dica = ativo !== null && !claro && (() => {
-    const a = sA[ativo] || 0;
-    const b = sB[ativo] || 0;
+  // Dica (simples, como no Datawrapper)
+  const dica = foco !== null && !claro && (() => {
+    const a = sA[foco] || 0;
+    const b = sB[foco] || 0;
     const d = b - a;
     const pct = a ? (d / a) * 100 : null;
-    const maior = Math.max(a, b, 1);
-    const esquerda = Math.min(Math.max(xc(ativo) * (ref.current ? ref.current.clientWidth / largura : 1), 104), (ref.current ? ref.current.clientWidth : largura) - 104);
+    const escalaTela = ref.current ? ref.current.clientWidth / largura : 1;
+    const larg = ref.current ? ref.current.clientWidth : largura;
+    const esquerda = Math.min(Math.max(xc(foco) * escalaTela, 90), larg - 90);
     return (
       <div
-        className="pointer-events-none absolute z-10 w-52 -translate-x-1/2 rounded-2xl border border-white/60 bg-white/85 px-3.5 py-3 text-[11px] text-slate-700 shadow-2xl ring-1 ring-slate-900/5 backdrop-blur-md"
-        style={{ left: esquerda, top: 2, transition: 'left 160ms cubic-bezier(.2,.8,.2,1)' }}
+        className="pointer-events-none absolute z-10 w-44 -translate-x-1/2 rounded-md border border-slate-300 bg-white px-3 py-2 text-[12px] leading-5 text-slate-800 shadow-lg"
+        style={{ left: esquerda, top: (topoCab - 6) * (ref.current ? ref.current.clientHeight / H : 1), fontFamily: FONTE_GRAF }}
       >
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-900">{MESES_CURTOS[ativo]}</span>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[9px] font-bold uppercase text-slate-500">{acumulado ? 'Acumulado' : 'No mês'}</span>
+        <div className="font-bold text-slate-900">{MESES_CURTOS[foco].charAt(0) + MESES_CURTOS[foco].slice(1).toLowerCase()}{acumulado ? ' (acumulado)' : ''}</div>
+        <div className="flex justify-between"><span><span className="mr-1.5 inline-block h-2.5 w-2.5" style={{ background: COR_ANO_A }} />{anoA}</span><b className="tabular-nums">{comUn(a)}</b></div>
+        <div className="flex justify-between"><span><span className="mr-1.5 inline-block h-2.5 w-2.5" style={{ background: COR_ANO_B }} />{anoB}</span><b className="tabular-nums">{comUn(b)}</b></div>
+        <div className={`mt-1 border-t border-slate-200 pt-1 tabular-nums ${d >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+          {d >= 0 ? '+' : ''}{fmt(d)}{pct !== null ? ` (${d >= 0 ? '+' : ''}${fmtNum(pct, 1)}%)` : ''}
         </div>
-        {[[anoA, a, COR_ANO_A], [anoB, b, COR_ANO_B]].map(([ano, v, cor]) => (
-          <div key={ano} className="mb-1.5">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: cor }} />{ano}</span>
-              <b className="font-mono text-slate-900">{comUn(v)}</b>
-            </div>
-            <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
-              <div className="h-full rounded-full" style={{ width: `${(v / maior) * 100}%`, background: cor, transition: 'width 300ms' }} />
-            </div>
-          </div>
-        ))}
-        <div className={`mt-2 flex items-center justify-between rounded-lg px-2 py-1 font-mono font-bold ${d >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-          <span>{d >= 0 ? '▲' : '▼'} {d >= 0 ? '+' : ''}{fmt(d)}</span>
-          {pct !== null && <span>{d >= 0 ? '+' : ''}{fmtNum(pct, 1)}%</span>}
-        </div>
-        {fixo === null && <div className="mt-1.5 text-center text-[9px] uppercase text-slate-400">Clique para fixar · ← → navegam</div>}
       </div>
     );
   })();
 
-  const corpoBarras = MESES_CURTOS.map((m, i) => {
-    const a = sA[i] || 0;
-    const b = sB[i] || 0;
-    const apagado = ativo !== null && ativo !== i;
-    const xa = verB ? xc(i) - bw - 1.5 : xc(i) - bw / 2;
-    const xb = verA ? xc(i) + 1.5 : xc(i) - bw / 2;
+  const legenda = tipo === 'diferenca'
+    ? [[`${anoB} acima de ${anoA}`, COR_ALTA], [`${anoB} abaixo de ${anoA}`, COR_QUEDA]]
+    : [[String(anoA), COR_ANO_A], [String(anoB), COR_ANO_B]];
+  let lx = 0;
+  const itensLegenda = legenda.map(([rot, cor]) => {
+    const x = lx;
+    lx += 26 + rot.length * 7.2;
     return (
-      <g key={m} style={{ opacity: apagado ? 0.35 : 1, transition: 'opacity 200ms' }}>
-        {verA && <path d={caminhoBarra(xa, y(0), bw, y(a))} fill={`url(#gA${uid})`} style={anim(i * 30)} />}
-        {verB && <path d={caminhoBarra(xb, y(0), bw, y(b))} fill={`url(#gB${uid})`} filter={ativo === i ? `url(#br${uid})` : undefined} style={anim(i * 30 + 80)} />}
-        {verB && !acumulado && passo > 44 && b > 0 && (
-          <text x={xb + bw / 2} y={y(b) - 6} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#0f172a" fontFamily="ui-monospace, monospace"
-            style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : `opacity 300ms ${500 + i * 30}ms` }}>{fmt(b)}</text>
-        )}
+      <g key={rot} transform={`translate(${x},0)`}>
+        <rect width="12" height="12" y="-10" fill={cor} />
+        <text x="18" y="0" fontSize="12.5" fill="#333">{rot}</text>
       </g>
     );
   });
 
-  const corpoLinhas = (
-    <g>
-      {verB && <path d={`${curvaSuave(pontos(sB))} L${xc(11)},${y(0)} L${xc(0)},${y(0)} Z`} fill={`url(#ar${uid})`} style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 800ms 300ms' }} />}
-      {verA && (
-        <path d={curvaSuave(pontos(sA))} fill="none" stroke={COR_ANO_A} strokeWidth="2" strokeDasharray="6 5" strokeLinecap="round"
-          pathLength="1000" style={{ strokeDashoffset: 0, opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 600ms' }} />
-      )}
-      {verB && (
+  const svg = (
+    <svg
+      ref={svgRef}
+      xmlns="http://www.w3.org/2000/svg"
+      width="100%"
+      height={H}
+      viewBox={`0 0 ${largura} ${H}`}
+      role="img"
+      tabIndex={claro ? undefined : 0}
+      aria-label={`${tituloSvg}. ${conclusao}`}
+      onPointerMove={claro ? undefined : moverFoco}
+      onPointerLeave={() => setFoco(null)}
+      onKeyDown={claro ? undefined : teclado}
+      className="outline-none"
+      style={{ display: 'block', touchAction: 'pan-y', fontFamily: FONTE_GRAF }}
+      fontFamily={FONTE_GRAF}
+    >
+      <rect width={largura} height={H} fill="#ffffff" />
+      {/* Cabeçalho: régua de destaque, título, conclusão e legenda */}
+      <rect x="0" y="0" width={largura} height="1" fill="#121212" />
+      <rect x="0" y="0" width="44" height="6" fill={COR_ANO_B} />
+      <text x="0" y="34" fontSize={estreito ? 16 : 19} fontWeight="700" fill="#121212">{tituloSvg}</text>
+      {estreito ? (
         <>
-          {!claro && <path d={curvaSuave(pontos(sB))} fill="none" stroke={COR_ANO_B} strokeWidth="7" opacity="0.18" filter={`url(#bl${uid})`} />}
-          <path d={curvaSuave(pontos(sB))} fill="none" stroke={COR_ANO_B} strokeWidth="2.75" strokeLinecap="round" pathLength="1000"
-            style={{ strokeDasharray: 1000, strokeDashoffset: montado ? 0 : 1000, transition: claro ? 'none' : 'stroke-dashoffset 1100ms cubic-bezier(.4,0,.2,1)' }} />
+          <text x="0" y="56" fontSize="12.5" fill="#555">{conclusao.slice(0, conclusao.indexOf(',') + 1)}</text>
+          <text x="0" y="74" fontSize="12.5" fill="#555">{conclusao.slice(conclusao.indexOf(',') + 2)}</text>
         </>
+      ) : (
+        <text x="0" y="58" fontSize="14" fill="#555">{conclusao}</text>
       )}
-      {MESES_CURTOS.map((m, i) => (
-        <g key={m} style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : `opacity 300ms ${400 + i * 50}ms` }}>
-          {verA && <circle cx={xc(i)} cy={y(sA[i] || 0)} r={ativo === i ? 5.5 : 3.5} fill="#fff" stroke={COR_ANO_A} strokeWidth="2" />}
-          {verB && ativo === i && <circle cx={xc(i)} cy={y(sB[i] || 0)} r="11" fill={COR_ANO_B} opacity="0.15" />}
-          {verB && <circle cx={xc(i)} cy={y(sB[i] || 0)} r={ativo === i ? 6.5 : 4.5} fill={COR_ANO_B} stroke="#fff" strokeWidth="2.5" />}
+      <g transform={`translate(0,${topoCab - 10})`}>{itensLegenda}</g>
+
+      {/* Destaque do mês sob o mouse */}
+      {foco !== null && <rect x={pl + passo * foco} y={pt - 8} width={passo} height={H - pt - pb + 8} fill="#f2f2f2" />}
+
+      {/* Linhas de grade horizontais e eixo à direita (valores sobre a linha) */}
+      {marcas.map((v) => (
+        <g key={v}>
+          <line x1={pl} x2={largura} y1={y(v)} y2={y(v)} stroke={v === 0 ? '#121212' : '#d9d9d9'} strokeWidth={v === 0 ? 1.25 : 1} />
+          <text x={largura} y={y(v) - 4} textAnchor="end" fontSize="11.5" fill="#666" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {v > 0 && tipo === 'diferenca' ? '+' : ''}{fmt(v)}
+          </text>
         </g>
       ))}
-    </g>
+
+      {tipo === 'barras' && MESES_CURTOS.map((m, i) => {
+        const a = sA[i] || 0;
+        const b = sB[i] || 0;
+        const x0 = xc(i) - grupo / 2;
+        return (
+          <g key={m}>
+            <rect x={x0} y={y(a)} width={bw} height={Math.max(0, y(0) - y(a))} fill={COR_ANO_A} style={cresce(i * 18)} />
+            <rect x={x0 + bw + 2} y={y(b)} width={bw} height={Math.max(0, y(0) - y(b))} fill={foco === i ? COR_ANO_B_ESCURO : COR_ANO_B} style={cresce(i * 18 + 40)} />
+            {!acumulado && passo > 46 && b > 0 && (
+              <text x={x0 + bw + 2 + bw / 2} y={y(b) - 5} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#121212"
+                style={{ fontVariantNumeric: 'tabular-nums', opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 200ms 450ms' }}>{fmt(b)}</text>
+            )}
+          </g>
+        );
+      })}
+
+      {tipo === 'linhas' && (
+        <g style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 400ms' }}>
+          <polyline points={sA.map((v, i) => `${xc(i)},${y(v)}`).join(' ')} fill="none" stroke={COR_ANO_A} strokeWidth="2.5" strokeLinejoin="round" />
+          <polyline points={sB.map((v, i) => `${xc(i)},${y(v)}`).join(' ')} fill="none" stroke={COR_ANO_B} strokeWidth="3" strokeLinejoin="round" />
+          {foco !== null && (
+            <>
+              <circle cx={xc(foco)} cy={y(sA[foco] || 0)} r="4.5" fill={COR_ANO_A} stroke="#fff" strokeWidth="1.5" />
+              <circle cx={xc(foco)} cy={y(sB[foco] || 0)} r="5" fill={COR_ANO_B} stroke="#fff" strokeWidth="1.5" />
+            </>
+          )}
+          {/* Rótulo direto no fim de cada linha */}
+          {(() => {
+            let yb = y(sB[11] || 0) + 4;
+            let ya = y(sA[11] || 0) + 4;
+            if (Math.abs(yb - ya) < 13) {
+              const meio = (yb + ya) / 2;
+              const cima = (sB[11] || 0) >= (sA[11] || 0);
+              yb = meio + (cima ? -6.5 : 6.5);
+              ya = meio + (cima ? 6.5 : -6.5);
+            }
+            return (
+              <>
+                <text x={xc(11) + 6} y={yb} fontSize="11.5" fontWeight="700" fill={COR_ANO_B}>{anoB}</text>
+                <text x={xc(11) + 6} y={ya} fontSize="11.5" fontWeight="700" fill="#7a8b99">{anoA}</text>
+              </>
+            );
+          })()}
+        </g>
+      )}
+
+      {tipo === 'diferenca' && MESES_CURTOS.map((m, i) => {
+        const d = dif[i];
+        const w = Math.min(passo * 0.55, 40);
+        const topo = Math.min(y(0), y(d));
+        return (
+          <g key={m}>
+            <rect x={xc(i) - w / 2} y={topo} width={w} height={Math.abs(y(d) - y(0))} fill={d >= 0 ? COR_ALTA : COR_QUEDA} opacity={foco === null || foco === i ? 1 : 0.55}
+              style={cresce(i * 18, d >= 0 ? 'bottom' : 'top')} />
+            {passo > 40 && d !== 0 && (
+              <text x={xc(i)} y={d >= 0 ? y(d) - 5 : y(d) + 14} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#121212"
+                style={{ fontVariantNumeric: 'tabular-nums', opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 200ms 450ms' }}>
+                {d > 0 ? '+' : ''}{fmt(d)}
+              </text>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Meses */}
+      {MESES_CURTOS.map((m, i) => (
+        <text key={m} x={xc(i)} y={H - pb + 18} textAnchor="middle" fontSize="11.5" fontWeight={foco === i ? 700 : 400} fill={foco === i ? '#121212' : '#555'}>{rotuloMes(m)}</text>
+      ))}
+      {/* Rodapé com a fonte, como nas reportagens */}
+      <text x="0" y={H - 6} fontSize="10.5" fill="#888">{estreito ? 'Fonte: Sistema PCAN-BR' : 'Fonte: Sistema PCAN-BR — Posto CAN BR (Base Aérea de Brasília)'}</text>
+    </svg>
   );
 
-  const corpoDiferenca = MESES_CURTOS.map((m, i) => {
-    const d = dif[i];
-    const a = sA[i] || 0;
-    const pct = a ? (d / a) * 100 : null;
-    const w = Math.max(8, Math.min(34, passo * 0.5));
-    const apagado = ativo !== null && ativo !== i;
-    return (
-      <g key={m} style={{ opacity: apagado ? 0.35 : 1, transition: 'opacity 200ms' }}>
-        <path d={caminhoBarra(xc(i) - w / 2, y(0), w, y(d))} fill={d >= 0 ? `url(#gP${uid})` : `url(#gN${uid})`} style={anim(i * 30, d >= 0 ? 'bottom' : 'top')} />
-        {passo > 40 && d !== 0 && (
-          <text x={xc(i)} y={d >= 0 ? y(d) - 6 : y(d) + 13} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#0f172a" fontFamily="ui-monospace, monospace"
-            style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : `opacity 300ms ${500 + i * 30}ms` }}>
-            {d > 0 ? '+' : ''}{fmt(d)}{pct !== null && passo > 80 ? ` (${fmtNum(pct, 0)}%)` : ''}
-          </text>
-        )}
-      </g>
-    );
-  });
-
-  const grafico = (
-    <div className={claro ? '' : 'rounded-2xl bg-white p-4 text-slate-900 shadow-[inset_0_0_0_1px_rgba(15,23,42,0.06)] sm:p-5'}>
-      <div className="mb-4 flex flex-wrap gap-2.5">
-        <CartaoKpi rotulo={`Total ${anoA}`} valor={totA} casas={casas} sufixo={unidade ? ` ${unidade}` : ''} animar={!claro}
-          extra={!claro && <Sparkline serie={serieA} cor={COR_ANO_A} />} />
-        <CartaoKpi rotulo={`Total ${anoB}`} valor={totB} casas={casas} sufixo={unidade ? ` ${unidade}` : ''} cor="text-sky-700" animar={!claro}
-          extra={!claro && <Sparkline serie={serieB} cor={COR_ANO_B} />} />
-        {varPct !== null && (
-          <CartaoKpi rotulo="Variação no ano" valor={varPct} casas={1} sufixo="%" prefixo={varPct >= 0 ? '▲ +' : '▼ '} animar={!claro}
-            cor={varPct >= 0 ? 'text-emerald-600' : 'text-rose-600'} />
-        )}
-        <CartaoKpi rotulo={`Média mensal ${anoB}`} valor={mediaB} casas={casas} animar={!claro} />
-        {melhor >= 0 && (
-          <CartaoKpi rotulo={`Maior mês ${anoB} · ${MESES_CURTOS[melhor]}`} valor={serieB[melhor]} casas={casas} animar={!claro} />
-        )}
-      </div>
-      <div ref={ref} className="relative w-full">
-        {dica}
-        <svg
-          ref={svgRef}
-          width="100%"
-          height={H}
-          viewBox={`0 0 ${largura} ${H}`}
-          role="img"
-          tabIndex={claro ? undefined : 0}
-          aria-label={`${titulo} ${anoA} e ${anoB}`}
-          onPointerMove={claro ? undefined : moverFoco}
-          onPointerLeave={() => setFoco(null)}
-          onClick={() => !claro && foco !== null && setFixo((f) => (f === foco ? null : foco))}
-          onKeyDown={claro ? undefined : teclado}
-          className={claro ? '' : 'cursor-crosshair outline-none'}
-          style={{ touchAction: 'pan-y', display: 'block' }}
-          data-largura={largura}
-        >
-          <defs>
-            <linearGradient id={`gA${uid}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#a3aebd" />
-              <stop offset="100%" stopColor="#7d899b" />
-            </linearGradient>
-            <linearGradient id={`gB${uid}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#38bdf8" />
-              <stop offset="100%" stopColor="#0369a1" />
-            </linearGradient>
-            <linearGradient id={`gP${uid}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#34d399" />
-              <stop offset="100%" stopColor="#059669" />
-            </linearGradient>
-            <linearGradient id={`gN${uid}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#e11d48" />
-              <stop offset="100%" stopColor="#fb7185" />
-            </linearGradient>
-            <linearGradient id={`ar${uid}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor={COR_ANO_B} stopOpacity="0.28" />
-              <stop offset="100%" stopColor={COR_ANO_B} stopOpacity="0" />
-            </linearGradient>
-            <filter id={`bl${uid}`} x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="4" /></filter>
-            <filter id={`br${uid}`} x="-50%" y="-20%" width="200%" height="140%">
-              <feDropShadow dx="0" dy="4" stdDeviation="4" floodColor="#0284c7" floodOpacity="0.35" />
-            </filter>
-          </defs>
-          {ativo !== null && (
-            <rect x={pl + passo * ativo + 3} y={pt - 10} width={passo - 6} height={H - pt - pb + 10} rx="10" fill={fixo === ativo && foco === null ? '#e0f2fe' : '#f1f5f9'} style={{ transition: 'x 160ms' }} />
-          )}
-          {marcas.map((v) => (
-            <g key={v}>
-              <line x1={pl} x2={largura - pr} y1={y(v)} y2={y(v)} stroke={v === 0 ? '#94a3b8' : '#eef2f6'} strokeDasharray={v === 0 ? undefined : '3 4'} />
-              <text x={pl - 10} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#94a3b8" fontFamily="ui-monospace, monospace">{v > 0 && tipo === 'diferenca' ? '+' : ''}{fmt(v)}</text>
-            </g>
-          ))}
-          {tipo === 'barras' && corpoBarras}
-          {tipo === 'linhas' && corpoLinhas}
-          {tipo === 'diferenca' && corpoDiferenca}
-          {tipo !== 'diferenca' && !acumulado && verB && mediaB > 0 && (
-            <g style={{ opacity: montado ? 1 : 0, transition: claro ? 'none' : 'opacity 400ms 700ms' }}>
-              <line x1={pl} x2={largura - pr} y1={y(mediaB)} y2={y(mediaB)} stroke="#0369a1" strokeDasharray="2 5" strokeWidth="1.5" strokeLinecap="round" opacity="0.8" />
-              <rect x={largura - pr - 112} y={y(mediaB) - 19} width="112" height="15" rx="7.5" fill="#e0f2fe" />
-              <text x={largura - pr - 56} y={y(mediaB) - 8.5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0369a1" fontFamily="ui-monospace, monospace">
-                MÉDIA {anoB}: {fmt(mediaB)}
-              </text>
-            </g>
-          )}
-          {MESES_CURTOS.map((m, i) => (
-            <text key={m} x={xc(i)} y={H - 11} textAnchor="middle" fontSize="10" fontWeight={ativo === i ? 800 : 500} fill={ativo === i ? '#0f172a' : '#94a3b8'} fontFamily="ui-monospace, monospace">{passo < 32 ? m[0] : m}</text>
-          ))}
-        </svg>
-      </div>
-      {!claro && tipo !== 'diferenca' && passo > 34 && (
-        <div className="mt-1 grid" style={{ gridTemplateColumns: `${pl}px repeat(12, 1fr) ${pr}px` }}>
-          <div className="self-center pr-2 text-right text-[8px] font-bold uppercase leading-tight text-slate-400">var.</div>
-          {MESES_CURTOS.map((m, i) => {
-            const a = sA[i] || 0;
-            const d = (sB[i] || 0) - a;
-            const p = a ? (d / a) * 100 : null;
-            return (
-              <button
-                key={m}
-                type="button"
-                onMouseEnter={() => setFoco(i)}
-                onMouseLeave={() => setFoco(null)}
-                onClick={() => setFixo((f) => (f === i ? null : i))}
-                className={`mx-0.5 rounded-md py-1 text-center font-mono text-[9px] font-bold transition ${
-                  p === null ? 'text-slate-300' : d >= 0 ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                } ${ativo === i ? 'ring-1 ring-slate-400' : ''}`}
-              >
-                {p === null ? '—' : `${d >= 0 ? '▲' : '▼'}${fmtNum(Math.abs(p), 0)}%`}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] uppercase text-slate-600">
-        {tipo === 'diferenca' ? (
-          <>
-            <span className="flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-0.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> {anoB} acima de {anoA}</span>
-            <span className="flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-0.5"><span className="h-2.5 w-2.5 rounded-full bg-rose-500" /> {anoB} abaixo de {anoA}</span>
-          </>
-        ) : (
-          [['A', anoA, COR_ANO_A, verA], ['B', anoB, COR_ANO_B, verB]].map(([k, ano, cor, ver]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => !claro && alternar(k)}
-              title={claro ? undefined : 'Clique para mostrar / esconder'}
-              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 transition ${ver ? 'border-slate-300 text-slate-700 hover:bg-slate-50' : 'border-dashed border-slate-300 text-slate-400 line-through'}`}
-            >
-              <span className="h-2.5 w-2.5 rounded-full" style={{ background: ver ? cor : '#cbd5e1' }} /> {ano}
-            </button>
-          ))
-        )}
-        {!claro && <span className="ml-auto hidden text-[9px] text-slate-400 sm:inline">Passe o mouse · clique para fixar · setas ← → navegam</span>}
-      </div>
+  const cartao = (
+    <div ref={ref} className={`relative w-full ${claro ? '' : 'rounded-xl bg-white p-4 sm:p-6'}`}>
+      {dica}
+      {svg}
     </div>
   );
 
-  if (claro) {
-    return (
-      <div className="break-inside-avoid rounded-xl border border-slate-300 p-4">
-        <div className="mb-3 text-sm font-extrabold uppercase text-slate-900">{titulo} — {anoA} × {anoB}</div>
-        {grafico}
-      </div>
-    );
-  }
+  if (claro) return <div className="break-inside-avoid">{cartao}</div>;
+
   const cabecalho = (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className={C.titulo}>
@@ -3727,7 +3581,7 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
-          <BotaoSeg ativo={tipo === 'barras'} onClick={() => setTipo('barras')} titulo="Barras"><BarChart3 size={12} /> Barras</BotaoSeg>
+          <BotaoSeg ativo={tipo === 'barras'} onClick={() => setTipo('barras')} titulo="Barras lado a lado"><BarChart3 size={12} /> Barras</BotaoSeg>
           <BotaoSeg ativo={tipo === 'linhas'} onClick={() => setTipo('linhas')} titulo="Linhas"><LineChart size={12} /> Linhas</BotaoSeg>
           <BotaoSeg ativo={tipo === 'diferenca'} onClick={() => setTipo('diferenca')} titulo={`Quanto ${anoB} ficou acima ou abaixo de ${anoA}`}><TrendingUp size={12} /> Diferença</BotaoSeg>
         </div>
@@ -3752,16 +3606,16 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
     return (
       <div className={`${C.painel} w-full max-w-7xl space-y-3 p-5`} onClick={(e) => e.stopPropagation()}>
         {cabecalho}
-        {grafico}
+        {cartao}
       </div>
     );
   }
   return (
     <div className={`${C.painel} space-y-3 p-5`}>
       {cabecalho}
-      {grafico}
+      {cartao}
       {grande && createPortal(
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm" onClick={() => setGrande(false)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-4" onClick={() => setGrande(false)}>
           <GraficoAnual titulo={titulo} unidade={unidade} anoA={anoA} anoB={anoB} serieA={serieA} serieB={serieB} ampliado onFechar={() => setGrande(false)} />
         </div>,
         document.body

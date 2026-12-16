@@ -4,7 +4,7 @@ import {
   BarChart3, Database, PlusCircle, UserCheck, Plane, Printer, Users, ChevronLeft,
   Menu, LogOut, Filter, PieChart, Pencil, Trash2, CalendarDays, Zap,
   ShieldCheck, KeyRound, UserPlus, RotateCcw, FileText, AlertTriangle, Eye, EyeOff, Clock, ChevronDown,
-  Package, ArrowDownToLine, ArrowUpFromLine, Link2, X, LineChart
+  Package, ArrowDownToLine, ArrowUpFromLine, Link2, X, LineChart, Copy, Download
 } from 'lucide-react';
 import { supabase, supabaseConfigurado } from './supabase.js';
 
@@ -3190,11 +3190,12 @@ function TelaCarga({ cargas, voos, aeronaves, pronta, onSalvar, onApagar, avisar
    --------------------------------------------------------------- */
 const MESES_CURTOS = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
 const INDICADORES = [
-  { id: 'missoes', rotulo: 'Número de missões', unidade: '', fonte: 'estat' },
-  { id: 'pax', rotulo: 'Passageiros (PAX)', unidade: '', fonte: 'estat' },
-  { id: 'carga', rotulo: 'Carga', unidade: '', fonte: 'estat' },
+  { id: 'missoes', rotulo: 'Missões (PAX)', unidade: '', fonte: 'estat' },
+  { id: 'pax', rotulo: 'Passageiros transportados (PAX)', unidade: '', fonte: 'estat' },
+  { id: 'missoesCarga', rotulo: 'Missões de carga', unidade: '', fonte: 'carga' },
+  { id: 'peso', rotulo: 'Carga movimentada (toneladas)', unidade: 't', fonte: 'carga' },
   { id: 'manifestos', rotulo: 'Manifestos de carga (recebidos + expedidos)', unidade: '', fonte: 'carga' },
-  { id: 'peso', rotulo: 'Peso de carga movimentado', unidade: 't', fonte: 'carga' }
+  { id: 'carga', rotulo: 'Carga (planilha)', unidade: '', fonte: 'estat' }
 ];
 const COR_ANO_A = '#8b97a8';
 const COR_ANO_B = '#0284c7';
@@ -3217,6 +3218,49 @@ const escalaEixo = (maximo) => {
 };
 
 const acumular = (s) => s.reduce((acc, v, i) => [...acc, (acc[i - 1] || 0) + v], []);
+
+// Missão de carga = cada aeronave (matrícula, ou nome se não houver) num dia com manifesto lançado
+const contarMissoesCarga = (lista) =>
+  new Set(lista.map((c) => `${c.data_voo}|${(c.matricula || '').trim() || (c.aeronave || '').trim()}`)).size;
+
+// Gera um PNG do gráfico (título + gráfico + legenda), sem os cartões de totais
+const pngDoGrafico = (svgEl, titulo, legenda) =>
+  new Promise((resolve, reject) => {
+    const w = Number(svgEl.getAttribute('width'));
+    const h = Number(svgEl.getAttribute('height'));
+    const topo = 44, rodape = 36, escala = 2;
+    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    let lx = 16;
+    const itens = legenda.map(([rot, cor]) => {
+      const g = `<rect x="${lx}" y="${topo + h + 12}" width="12" height="12" rx="2" fill="${cor}"/><text x="${lx + 18}" y="${topo + h + 22}" font-size="12" fill="#334155" font-family="Arial, sans-serif">${esc(rot)}</text>`;
+      lx += 30 + String(rot).length * 8;
+      return g;
+    }).join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${topo + h + rodape}" viewBox="0 0 ${w} ${topo + h + rodape}">
+      <rect width="100%" height="100%" fill="#ffffff"/>
+      <text x="16" y="28" font-size="15" font-weight="700" fill="#0f172a" font-family="Arial, sans-serif">${esc(titulo)}</text>
+      <g transform="translate(0,${topo})">${svgEl.innerHTML}</g>${itens}</svg>`;
+    const img = new Image();
+    img.onload = () => {
+      const cv = document.createElement('canvas');
+      cv.width = w * escala;
+      cv.height = (topo + h + rodape) * escala;
+      const ctx = cv.getContext('2d');
+      ctx.scale(escala, escala);
+      ctx.drawImage(img, 0, 0);
+      cv.toBlob((b) => (b ? resolve(b) : reject(new Error('png'))), 'image/png');
+    };
+    img.onerror = reject;
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  });
+
+const baixarBlob = (blob, nome) => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = nome;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
 
 function BotaoSeg({ ativo, onClick, children, titulo }) {
   return (
@@ -3241,6 +3285,8 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
   const [ocultos, setOcultos] = useState([]);
   const [foco, setFoco] = useState(null);
   const [montado, setMontado] = useState(claro);
+  const svgRef = useRef(null);
+  const [copia, setCopia] = useState('');
   useEffect(() => {
     if (!ref.current) return undefined;
     const ro = new ResizeObserver(([e]) => setLargura(Math.max(300, Math.floor(e.contentRect.width))));
@@ -3294,6 +3340,27 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
     const i = Math.floor((e.clientX - r.left - pl) / passo);
     setFoco(i >= 0 && i < 12 ? i : null);
   };
+  const tituloPng = `${titulo} — ${anoA} × ${anoB}${acumulado ? ' (acumulado)' : ''}`;
+  const legendaPng = [[anoA, COR_ANO_A, verA], [anoB, COR_ANO_B, verB]].filter((l) => l[2]).map(([a, c]) => [String(a), c]);
+  const avisar = (t) => {
+    setCopia(t);
+    setTimeout(() => setCopia(''), 2500);
+  };
+  const copiar = async () => {
+    setFoco(null);
+    const blob = pngDoGrafico(svgRef.current, tituloPng, legendaPng);
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      avisar('Copiado! Cole com Ctrl+V');
+    } catch {
+      baixarBlob(await blob, `${tituloPng}.png`);
+      avisar('Navegador não deixou copiar: imagem baixada');
+    }
+  };
+  const baixar = async () => {
+    setFoco(null);
+    baixarBlob(await pngDoGrafico(svgRef.current, tituloPng, legendaPng), `${tituloPng}.png`);
+  };
   const alternar = (s) => setOcultos((o) => (o.includes(s) ? o.filter((x) => x !== s) : [...o, s]));
 
   const dica = foco !== null && (() => {
@@ -3342,6 +3409,7 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
       <div ref={ref} className="relative w-full">
         {!claro && dica}
         <svg
+          ref={svgRef}
           width={largura}
           height={H}
           viewBox={`0 0 ${largura} ${H}`}
@@ -3445,6 +3513,11 @@ function GraficoAnual({ titulo, unidade, anoA, anoB, serieA, serieB, claro = fal
             <BotaoSeg ativo={!acumulado} onClick={() => setAcumulado(false)} titulo="Valor de cada mês">Mensal</BotaoSeg>
             <BotaoSeg ativo={acumulado} onClick={() => setAcumulado(true)} titulo="Soma do ano até o mês">Acumulado</BotaoSeg>
           </div>
+          <div className="flex rounded-lg border border-slate-600 bg-[#1e242c] p-0.5">
+            <BotaoSeg ativo={false} onClick={copiar} titulo="Copiar o gráfico como imagem (depois Ctrl+V no Word, PowerPoint, WhatsApp…)"><Copy size={12} /> Copiar</BotaoSeg>
+            <BotaoSeg ativo={false} onClick={baixar} titulo="Baixar o gráfico como imagem PNG"><Download size={12} /> Baixar</BotaoSeg>
+          </div>
+          {copia && <span className="text-[10px] font-bold uppercase text-emerald-400">{copia}</span>}
         </div>
       </div>
       {grafico}
@@ -3461,7 +3534,10 @@ function TelaPrestacao({ estat, pronta, cargas, onSalvar }) {
   );
   const [anoB, setAnoB] = useState(anoAtual);
   const [anoA, setAnoA] = useState(anoAtual - 1);
-  const [mostrar, setMostrar] = useState(['missoes', 'pax', 'carga', 'manifestos', 'peso']);
+  const [mostrar, setMostrar] = useState(['missoes', 'pax', 'missoesCarga', 'peso']);
+  const [periodoDe, setPeriodoDe] = useState(`${anoAtual}-01`);
+  const [periodoAte, setPeriodoAte] = useState(hoje().slice(0, 7));
+  const [copiouResumo, setCopiouResumo] = useState(false);
   const [anoEdicao, setAnoEdicao] = useState(anoAtual);
   const [grade, setGrade] = useState({});
   const [salvando, setSalvando] = useState(false);
@@ -3475,7 +3551,9 @@ function TelaPrestacao({ estat, pronta, cargas, onSalvar }) {
       const doAno = cargas.filter((c) => String(c.data_voo).startsWith(`${ano}-`));
       return MESES_CURTOS.map((_, m) => {
         const doMes = doAno.filter((c) => Number(String(c.data_voo).slice(5, 7)) === m + 1);
-        return ind === 'manifestos' ? doMes.length : Math.round(somar(doMes, 'peso_total') / 100) / 10;
+        if (ind === 'manifestos') return doMes.length;
+        if (ind === 'missoesCarga') return contarMissoesCarga(doMes);
+        return Math.round(somar(doMes, 'peso_total') / 100) / 10;
       });
     },
     [estat, cargas]
@@ -3519,6 +3597,43 @@ function TelaPrestacao({ estat, pronta, cargas, onSalvar }) {
         claro={claro}
       />
     ));
+
+  const resumo = useMemo(() => {
+    const [de, ate] = periodoDe <= periodoAte ? [periodoDe, periodoAte] : [periodoAte, periodoDe];
+    const chave = (ano, mes) => `${ano}-${String(mes).padStart(2, '0')}`;
+    const est = estat.filter((e) => chave(e.ano, e.mes) >= de && chave(e.ano, e.mes) <= ate);
+    const car = cargas.filter((c) => String(c.data_voo).slice(0, 7) >= de && String(c.data_voo).slice(0, 7) <= ate);
+    return {
+      de,
+      ate,
+      missoes: est.reduce((a, e) => a + (Number(e.missoes) || 0), 0),
+      pax: est.reduce((a, e) => a + (Number(e.pax) || 0), 0),
+      missoesCarga: contarMissoesCarga(car),
+      toneladas: somar(car, 'peso_total') / 1000,
+      manifestos: car.length,
+      recebidos: car.filter((c) => c.tipo === 'recebido').length,
+      expedidos: car.filter((c) => c.tipo === 'expedido').length
+    };
+  }, [estat, cargas, periodoDe, periodoAte]);
+  const fmtMes = (am) => `${MESES_CURTOS[Number(am.slice(5, 7)) - 1]}/${am.slice(0, 4)}`;
+  const copiarResumo = async () => {
+    const r = resumo;
+    const texto = [
+      `POSTO CAN BR — ESTATÍSTICA DE ${fmtMes(r.de)} A ${fmtMes(r.ate)}`,
+      `Missões (PAX): ${fmtNum(r.missoes)}`,
+      `Passageiros transportados: ${fmtNum(r.pax)}`,
+      `Missões de carga: ${fmtNum(r.missoesCarga)}`,
+      `Carga movimentada: ${fmtNum(r.toneladas, 1)} t`,
+      `Manifestos: ${fmtNum(r.manifestos)} (${fmtNum(r.recebidos)} recebidos, ${fmtNum(r.expedidos)} expedidos)`
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(texto);
+      setCopiouResumo(true);
+      setTimeout(() => setCopiouResumo(false), 2500);
+    } catch {
+      window.prompt('Copie o texto:', texto);
+    }
+  };
 
   const suspeitos = [];
   anos.forEach((ano) =>
@@ -3602,6 +3717,34 @@ function TelaPrestacao({ estat, pronta, cargas, onSalvar }) {
             );
           })}
         </div>
+      </div>
+
+      <div className={`${C.painel} space-y-4 p-5`}>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-600 pb-4">
+          <div className={C.titulo}>
+            <CalendarDays size={15} /> Estatística do período — {fmtMes(resumo.de)} a {fmtMes(resumo.ate)}
+          </div>
+          <button type="button" onClick={copiarResumo} className={`${C.botao} flex items-center gap-2`}>
+            <Copy size={14} /> {copiouResumo ? 'Copiado!' : 'Copiar números'}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Campo rotulo="De (mês)">
+            <input type="month" className={C.input} value={periodoDe} onChange={(e) => e.target.value && setPeriodoDe(e.target.value)} />
+          </Campo>
+          <Campo rotulo="Até (mês)">
+            <input type="month" className={C.input} value={periodoAte} onChange={(e) => e.target.value && setPeriodoAte(e.target.value)} />
+          </Campo>
+        </div>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Caixa rotulo="Missões (PAX)" valor={fmtNum(resumo.missoes)} destaque />
+          <Caixa rotulo="PAX transportados" valor={fmtNum(resumo.pax)} destaque />
+          <Caixa rotulo="Missões de carga" valor={fmtNum(resumo.missoesCarga)} destaque />
+          <Caixa rotulo="Carga (toneladas)" valor={`${fmtNum(resumo.toneladas, 1)} t`} destaque />
+        </div>
+        <p className="text-[11px] text-slate-400">
+          Missões e PAX: números mensais lançados abaixo. Missões de carga e toneladas: calculados da aba Carga ({fmtNum(resumo.manifestos)} manifestos no período — {fmtNum(resumo.recebidos)} recebidos, {fmtNum(resumo.expedidos)} expedidos); cada aeronave num dia com manifesto conta como uma missão.
+        </p>
       </div>
 
       {suspeitos.length > 0 && (

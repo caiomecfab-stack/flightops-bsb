@@ -312,7 +312,7 @@ const resumoVoo = (v) => `${v.aeronave} · ${fmtData(v.data_voo)}${v.matricula ?
 const resumoDesemb = (d) => `${d.aeronave} · ${fmtData(d.data_voo)} · ${d.desembarcados} desemb.`;
 const resumoCarga = (c) => `${c.tipo === 'expedido' ? 'Expedido' : 'Recebido'} · ${c.aeronave} · ${fmtData(c.data_voo)} · ${c.manual ? 'MANUAL' : c.manifesto || 'S/ Nº'}`;
 const ROTULO_TABELA = { voos: 'voo', desembarques: 'desembarque', aeronaves: 'aeronave', usuarios: 'utilizador', cargas: 'carga', estatistica_mensal: 'prestação de contas' };
-const ROTULO_PERFIL = { admin: 'Admin', operador: 'Operador', carga: 'Carga' };
+const ROTULO_PERFIL = { admin: 'Admin', operador: 'Operador', carga: 'Carga', gerente_carga: 'Gerente Carga' };
 const COR_ACAO = {
   incluiu: 'border-emerald-700 text-emerald-400',
   alterou: 'border-sky-700 text-sky-300',
@@ -2721,10 +2721,11 @@ function TelaUsuarios({ usuario, usuarios, onSenha, onCriar, onRemover, onReseta
         <Campo rotulo="Senha de acesso">
           <input type="password" className={C.input} value={senha} onChange={(e) => setSenha(e.target.value)} placeholder="MÍNIMO 6 CARACTERES" required />
         </Campo>
-        <Campo rotulo="Perfil (operador, carga ou administrador)">
+        <Campo rotulo="Perfil (operador, carga, gerente carga ou administrador)">
           <select className={C.input} value={perfil} onChange={(e) => setPerfil(e.target.value)}>
             <option value="operador">OPERADOR</option>
             <option value="carga">CARGA (SÓ A ABA CARGA)</option>
+            <option value="gerente_carga">GERENTE CARGA (DASHBOARD, CARGA, PRESTAÇÃO, RELATÓRIO, LIXEIRA)</option>
             <option value="admin">ADMINISTRADOR</option>
           </select>
         </Campo>
@@ -2788,18 +2789,55 @@ function TelaUsuarios({ usuario, usuarios, onSenha, onCriar, onRemover, onReseta
   );
 }
 
-function TelaLixeira({ voos, onRestaurar, onExcluirDef }) {
+function TelaLixeira({ voos, onRestaurar, onExcluirDef, cargas = [], onRestaurarCarga, onExcluirDefCarga, mostrarVoos = true }) {
+  const [secao, setSecao] = useState(mostrarVoos ? 'voos' : 'cargas');
+  const verVoos = mostrarVoos && secao === 'voos';
+  const total = verVoos ? voos.length : cargas.length;
+  const acoes = (aoRestaurar, aoExcluir) => (
+    <div className="flex items-center justify-end gap-5 border-t border-slate-600 pt-3 text-[11px] font-bold uppercase">
+      <button onClick={aoRestaurar} className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300">
+        <RotateCcw size={13} /> Restaurar
+      </button>
+      <button onClick={aoExcluir} className="flex items-center gap-1 text-rose-400 hover:text-rose-300">
+        <Trash2 size={13} /> Excluir definitivamente
+      </button>
+    </div>
+  );
+  const excluidoPor = (r) => (
+    <div className="rounded-lg border border-rose-900/60 bg-rose-950/20 px-3 py-2 text-[11px] uppercase text-rose-300">
+      Excluído por <b className="font-mono text-slate-100">{r.excluido_por || '—'}</b>{' '}
+      <span className="font-mono">({fmtTs(r.excluido_em)})</span>
+    </div>
+  );
   return (
     <div className="space-y-6">
-      <div className={`${C.painel} flex items-center justify-between px-5 py-4`}>
+      <div className={`${C.painel} flex flex-wrap items-center justify-between gap-3 px-5 py-4`}>
         <div className="flex items-center gap-2 text-xs font-bold uppercase text-rose-400">
-          <Trash2 size={15} /> Lixeira — voos excluídos
+          <Trash2 size={15} /> Lixeira — {verVoos ? 'voos excluídos' : 'cargas excluídas'}
         </div>
-        <span className="font-mono text-[11px] uppercase text-slate-400">{voos.length} registos</span>
+        <div className="flex flex-wrap items-center gap-3">
+          {mostrarVoos && (
+            <div className="flex gap-2">
+              {[['voos', `Voos (${voos.length})`, Plane], ['cargas', `Carga (${cargas.length})`, Package]].map(([id, rot, Ic]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSecao(id)}
+                  className={`flex items-center gap-1.5 rounded-lg border px-3 py-1 text-[11px] font-bold uppercase transition ${
+                    secao === id ? 'border-sky-500 bg-sky-900/60 text-sky-100' : 'border-slate-500 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  <Ic size={12} /> {rot}
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="font-mono text-[11px] uppercase text-slate-400">{total} registos</span>
+        </div>
       </div>
-      {voos.length === 0 ? (
+      {total === 0 ? (
         <p className="py-10 text-center text-xs uppercase text-slate-500">A lixeira está vazia.</p>
-      ) : (
+      ) : verVoos ? (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
           {voos.map((v) => (
             <div key={v.id} className={`${C.painel} space-y-4 p-5`}>
@@ -2820,18 +2858,40 @@ function TelaLixeira({ voos, onRestaurar, onExcluirDef }) {
                 <Caixa rotulo="Bagagem" valor={`${v.peso_bagagem} KG`} />
                 <Caixa rotulo="Total" valor={`${v.total_peso} KG`} destaque />
               </div>
-              <div className="rounded-lg border border-rose-900/60 bg-rose-950/20 px-3 py-2 text-[11px] uppercase text-rose-300">
-                Excluído por <b className="font-mono text-slate-100">{v.excluido_por || '—'}</b>{' '}
-                <span className="font-mono">({fmtTs(v.excluido_em)})</span>
+              {excluidoPor(v)}
+              {acoes(() => onRestaurar(v), () => onExcluirDef(v))}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          {cargas.map((c) => (
+            <div key={c.id} className={`${C.painel} space-y-4 p-5`}>
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="text-sm font-bold uppercase text-sky-400">{c.aeronave || '—'}</h3>
+                  <p className="mt-1 text-[11px] uppercase text-slate-400">
+                    Matrícula: <b className="font-mono text-slate-100">{c.matricula || 'N/D'}</b>
+                  </p>
+                  <p className="mt-1 text-[11px] uppercase text-slate-400">
+                    Manifesto: <b className="font-mono text-slate-100">{c.manual ? 'MANUAL' : c.manifesto || '—'}</b>
+                  </p>
+                </div>
+                <div className="text-right">
+                  <span className={`rounded-md px-2 py-1 font-mono text-[11px] font-bold uppercase ${c.tipo === 'expedido' ? 'bg-amber-900/50 text-amber-300' : 'bg-emerald-900/50 text-emerald-300'}`}>
+                    {c.tipo === 'expedido' ? 'Expedida' : 'Recebida'}
+                  </span>
+                  <p className="mt-1 font-mono text-[10px] text-slate-500">{c.data_voo}</p>
+                  <p className="mt-0.5 font-mono text-[10px] uppercase text-slate-400">{c.terminal || '—'}</p>
+                </div>
               </div>
-              <div className="flex items-center justify-end gap-5 border-t border-slate-600 pt-3 text-[11px] font-bold uppercase">
-                <button onClick={() => onRestaurar(v)} className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300">
-                  <RotateCcw size={13} /> Restaurar
-                </button>
-                <button onClick={() => onExcluirDef(v)} className="flex items-center gap-1 text-rose-400 hover:text-rose-300">
-                  <Trash2 size={13} /> Excluir definitivamente
-                </button>
+              <div className="grid grid-cols-3 gap-2">
+                <Caixa rotulo="Volumes" valor={fmtNum(c.qtd_volumes)} />
+                <Caixa rotulo="Peso" valor={`${fmtNum(c.peso_total, 1)} KG`} destaque />
+                <Caixa rotulo="Cubagem" valor={`${fmtNum(c.cubagem_total, 3)} M³`} />
               </div>
+              {excluidoPor(c)}
+              {acoes(() => onRestaurarCarga(c), () => onExcluirDefCarga(c))}
             </div>
           ))}
         </div>
@@ -2940,7 +3000,15 @@ const TERMINAIS_PADRAO = [
   'BAAN', 'BABV', 'BACG', 'BAGL', 'BANT', 'CTLA', 'PCAN-AF', 'PCAN-AN', 'PCAN-BE', 'PCAN-BV', 'PCAN-CC', 'PCAN-CG',
   'PCAN-CO', 'PCAN-GR', 'PCAN-LS', 'PCAN-MN', 'PCAN-NT', 'PCAN-PV', 'PCAN-RF', 'PCAN-SJ', 'PCAN-SM', 'PCAN-SV', 'PCAN-YS', 'TCTL-GL'
 ];
-const NOVO_VOLUME = () => ({ volume: '', qtd: '', peso: '', cubagem: '', obs: '' });
+const NOVO_VOLUME = () => ({ volume: '', qtd: '', peso: '', cubagem: '', obs: '', ciente: false });
+const CAMPOS_VOLUME = ['volume', 'qtd', 'peso', 'cubagem', 'obs'];
+const volumePreenchido = (v) => CAMPOS_VOLUME.some((k) => String(v[k] ?? '').trim() !== '');
+// Cubagem discrepante do peso: mais de 50 m³ num volume, ou mais de 1 m³ por kg
+const cubagemDiscrepante = (v) => {
+  const kg = Number(v.peso) || 0;
+  const m3 = Number(v.cubagem) || 0;
+  return kg > 0 && m3 > 0 && (m3 > 50 || m3 / kg > 1);
+};
 const NOVA_CARGA = (tipo = 'recebido') => ({
   tipo, manifesto: '', manual: false, data_voo: hoje(), aeronave: '', matricula: '', voo_id: '', terminal: ''
 });
@@ -2965,9 +3033,9 @@ const pendenciasCarga = (c) => {
     if (!String(v.volume || '').trim()) p.push(`${n}: número do volume não informado`);
     if (!(Number(v.qtd) > 0)) p.push(`${n}: quantidade de volumes não informada`);
     if (!(Number(v.peso) > 0)) p.push(`${n}: peso não informado`);
-    const kg = Number(v.peso) || 0;
-    const m3 = Number(v.cubagem) || 0;
-    if (kg > 0 && m3 > 0 && (m3 > 50 || m3 / kg > 1)) p.push(`${n}: cubagem fora do normal (${fmtNum(m3, 3)} m³ para ${fmtNum(kg, 1)} kg)`);
+    if (cubagemDiscrepante(v) && !v.ciente) {
+      p.push(`${n}: cubagem discrepante do peso (${fmtNum(Number(v.cubagem), 3)} m³ para ${fmtNum(Number(v.peso), 1)} kg) sem confirmação de ciência`);
+    }
   });
   return p;
 };
@@ -3047,7 +3115,17 @@ function TiraCarga({ c, voo, onEditar, onApagar }) {
                       <td className="px-2 py-1.5 text-slate-100">{v.volume || '—'}</td>
                       <td className="px-2 py-1.5">{v.qtd}</td>
                       <td className="px-2 py-1.5">{fmtNum(v.peso, 1)} kg</td>
-                      <td className="px-2 py-1.5">{fmtNum(v.cubagem, 3)} m³</td>
+                      <td className="px-2 py-1.5">
+                        {fmtNum(v.cubagem, 3)} m³
+                        {cubagemDiscrepante(v) && (
+                          <span
+                            className={`ml-1.5 rounded border px-1 py-0.5 text-[9px] font-bold uppercase ${v.ciente ? 'border-amber-800 text-amber-300' : 'border-amber-500 text-amber-400'}`}
+                            title={v.ciente ? 'Cubagem discrepante do peso — quem lançou marcou que está ciente' : 'Cubagem discrepante do peso sem confirmação'}
+                          >
+                            {v.ciente ? 'Discrepante · ciente' : 'Discrepante'}
+                          </span>
+                        )}
+                      </td>
                       <td className="px-2 py-1.5 font-sans uppercase text-amber-300">{v.obs}</td>
                     </tr>
                   ))}
@@ -3138,13 +3216,14 @@ function TelaCarga({ cargas, voos, aeronaves, pronta, onSalvar, onApagar, avisar
 
   const montarDados = () => {
     const volumes = vols
-      .filter((v) => Object.values(v).some((x) => String(x).trim() !== ''))
+      .filter(volumePreenchido)
       .map((v) => ({
         volume: String(v.volume).trim().toUpperCase(),
         qtd: Number(v.qtd) || 0,
         peso: Number(v.peso) || 0,
         cubagem: Number(v.cubagem) || 0,
-        obs: String(v.obs).trim().toUpperCase()
+        obs: String(v.obs).trim().toUpperCase(),
+        ciente: cubagemDiscrepante(v) ? Boolean(v.ciente) : false
       }));
     const tt = totaisVolumes(volumes);
     return {
@@ -3176,6 +3255,13 @@ function TelaCarga({ cargas, voos, aeronaves, pronta, onSalvar, onApagar, avisar
     if (!pronta) return avisar('A tabela de cargas ainda não foi criada no Supabase.', 'erro');
     const dados = montarDados();
     if (!dados.aeronave) return avisar('Cadastre uma aeronave antes de registar carga.', 'erro');
+    const semCiencia = dados.volumes.map((v, i) => (cubagemDiscrepante(v) && !v.ciente ? i + 1 : null)).filter(Boolean);
+    if (semCiencia.length > 0) {
+      return avisar(
+        `Cubagem discrepante do peso no volume ${semCiencia.join(', ')}. Corrija ou marque a caixa "Estou ciente" abaixo do volume.`,
+        'erro'
+      );
+    }
     const pend = pendenciasCarga(dados);
     if (pend.length > 0) {
       pendente.current = dados;
@@ -3307,6 +3393,24 @@ function TelaCarga({ cargas, voos, aeronaves, pronta, onSalvar, onApagar, avisar
                   <X size={15} />
                 </button>
               </div>
+              {cubagemDiscrepante(v) && (
+                <label
+                  className={`col-span-2 flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-[11px] uppercase sm:col-span-6 ${
+                    v.ciente ? 'border-amber-800 bg-amber-950/20 text-amber-200' : 'alerta-piscar border-amber-500 bg-amber-950/50 text-amber-300'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-amber-500"
+                    checked={Boolean(v.ciente)}
+                    onChange={(e) => setVols((l) => l.map((x, j) => (j === i ? { ...x, ciente: e.target.checked } : x)))}
+                  />
+                  <span>
+                    <b>Cubagem discrepante do peso</b> ({fmtNum(Number(v.cubagem), 3)} m³ para {fmtNum(Number(v.peso), 1)} kg). Estou ciente de que a
+                    cubagem está discrepante do peso e confirmo os valores informados.
+                  </span>
+                </label>
+              )}
             </div>
           ))}
           <button type="button" onClick={() => setVols((l) => [...l, NOVO_VOLUME()])} className={`${C.botaoSec} flex items-center gap-2`}>
@@ -3316,7 +3420,7 @@ function TelaCarga({ cargas, voos, aeronaves, pronta, onSalvar, onApagar, avisar
 
         <div className={`${C.caixa} grid grid-cols-2 gap-4 p-4 text-center sm:grid-cols-4`}>
           {[
-            ['Itens', vols.filter((v) => Object.values(v).some((x) => String(x).trim() !== '')).length, 'text-slate-100'],
+            ['Itens', vols.filter(volumePreenchido).length, 'text-slate-100'],
             ['Qtd volumes', fmtNum(t.qtd), 'text-sky-400'],
             ['Peso total', `${fmtNum(t.peso, 1)} KG`, exped ? 'text-sky-400' : 'text-emerald-400'],
             ['Cubagem total', `${fmtNum(t.cubagem, 3)} M³`, 'text-slate-100']
@@ -4128,23 +4232,30 @@ function TelaPrestacao({ estat, pronta, cargas, onSalvar }) {
    APLICATIVO PRINCIPAL
    ================================================================ */
 const MENU = [
-  { id: 'dashboard', rotulo: 'Dashboard', Icone: BarChart3 },
+  { id: 'dashboard', rotulo: 'Dashboard', Icone: BarChart3, gerente: true },
   { id: 'voos', rotulo: 'Painel de Voos', Icone: Database },
   { id: 'adicionar', rotulo: 'Adicionar Voo', Icone: PlusCircle },
   { id: 'desembarque', rotulo: 'Desembarque', Icone: UserCheck },
-  { id: 'carga', rotulo: 'Carga', Icone: Package, carga: true },
+  { id: 'carga', rotulo: 'Carga', Icone: Package, carga: true, gerente: true },
   { id: 'aeronaves', rotulo: 'Adicionar Aeronave', Icone: Plane },
-  { id: 'relatorio', rotulo: 'Imprimir Relatório', Icone: Printer },
-  { id: 'prestacao', rotulo: 'Prestação de Contas', Icone: FileText, admin: true },
+  { id: 'relatorio', rotulo: 'Imprimir Relatório', Icone: Printer, gerente: true },
+  { id: 'prestacao', rotulo: 'Prestação de Contas', Icone: FileText, admin: true, gerente: true },
   { id: 'historico', rotulo: 'Histórico', Icone: Clock },
   { id: 'usuarios', rotulo: 'Utilizadores', Icone: Users, admin: true },
-  { id: 'lixeira', rotulo: 'Lixeira', Icone: Trash2, admin: true }
+  { id: 'lixeira', rotulo: 'Lixeira', Icone: Trash2, admin: true, gerente: true }
 ];
 
 // Quem vê cada aba: o administrador vê tudo; o perfil CARGA vê só as abas marcadas com carga: true;
+// o GERENTE CARGA vê as marcadas com gerente: true (dashboard, carga, prestação, relatório e lixeira);
 // o operador vê as abas que não são de administrador nem exclusivas de carga.
 const podeVer = (m, perfil) =>
-  perfil === 'admin' ? true : perfil === 'carga' ? Boolean(m.carga) : !m.admin && m.id !== 'carga';
+  perfil === 'admin'
+    ? true
+    : perfil === 'carga'
+      ? Boolean(m.carga)
+      : perfil === 'gerente_carga'
+        ? Boolean(m.gerente)
+        : !m.admin && m.id !== 'carga';
 
 // Colunas leves dos voos (as listas de nomes só são buscadas ao editar um voo)
 const VOO_COLS =
@@ -4332,6 +4443,8 @@ export default function App() {
 
   const ativos = useMemo(() => voos.filter((v) => !v.excluido), [voos]);
   const lixeira = useMemo(() => voos.filter((v) => v.excluido), [voos]);
+  const cargasAtivas = useMemo(() => cargas.filter((c) => !c.excluido), [cargas]);
+  const lixeiraCargas = useMemo(() => cargas.filter((c) => c.excluido), [cargas]);
   const ehAdmin = usuario?.perfil === 'admin';
   const perfilAtual = usuario?.perfil || 'operador';
   const ultima = historico[0];
@@ -4493,14 +4606,44 @@ export default function App() {
     );
   };
 
+  const nomeManifesto = (c) => `${c.manual ? 'MANUAL' : c.manifesto || 'sem número'} (${c.tipo === 'expedido' ? 'expedido' : 'recebido'}) de ${fmtData(c.data_voo)}`;
+  // A carga excluída vai para a Lixeira; lá pode ser restaurada ou apagada de vez
   const pedirExclusaoCarga = (c) =>
     setConfirmacao({
       titulo: 'Excluir carga?',
-      texto: `Excluir o manifesto ${c.manual ? 'MANUAL' : c.manifesto || 'sem número'} (${c.tipo === 'expedido' ? 'expedido' : 'recebido'}) de ${fmtData(c.data_voo)}? Esta ação não pode ser desfeita.`,
+      texto: `Excluir o manifesto ${nomeManifesto(c)}? Ele será movido para a Lixeira e poderá ser restaurado pelo administrador ou pelo gerente de carga.`,
       botao: 'Sim, excluir',
+      aoConfirmar: async () => {
+        const { data, error } = await supabase
+          .from('cargas')
+          .update({ excluido: true, excluido_em: agora(), excluido_por: usuario.nome })
+          .eq('id', c.id)
+          .select()
+          .single();
+        if (error && /excluido/i.test(error.message || '')) {
+          avisar('Falta rodar o ficheiro supabase/gerente_carga.sql no Supabase para a carga ir para a Lixeira.', 'erro');
+          return false;
+        }
+        return gravar(Promise.resolve({ data, error }), 'Carga movida para a Lixeira.', {
+          acao: 'excluiu', tabela: 'cargas', registro_id: c.id, resumo: `${resumoCarga(c)} → movida para a lixeira`
+        }, aplicarCarga);
+      }
+    });
+  const restaurarCarga = (c) =>
+    gravar(
+      supabase.from('cargas').update({ excluido: false, excluido_em: null, excluido_por: null, ...carimbo() }).eq('id', c.id).select().single(),
+      'Carga restaurada.',
+      { acao: 'restaurou', tabela: 'cargas', registro_id: c.id, resumo: `${resumoCarga(c)} → restaurada da lixeira` },
+      aplicarCarga
+    );
+  const pedirExclusaoDefinitivaCarga = (c) =>
+    setConfirmacao({
+      titulo: 'Excluir definitivamente?',
+      texto: `O manifesto ${nomeManifesto(c)} será apagado para sempre. Esta ação não pode ser desfeita.`,
+      botao: 'Excluir definitivamente',
       aoConfirmar: () =>
-        gravar(supabase.from('cargas').delete().eq('id', c.id), 'Carga excluída.', {
-          acao: 'excluiu', tabela: 'cargas', registro_id: c.id, resumo: resumoCarga(c)
+        gravar(supabase.from('cargas').delete().eq('id', c.id), 'Carga excluída definitivamente.', {
+          acao: 'excluiu', tabela: 'cargas', registro_id: c.id, resumo: `${resumoCarga(c)} → excluída definitivamente`
         }, () => setCargas((l) => semId(l, c.id)))
     });
 
@@ -4569,7 +4712,7 @@ export default function App() {
     const senha_hash = await hashSenha(nome, senha);
     const nomeFinal = nome.trim().toUpperCase();
     return gravar(supabase.from('usuarios').insert({ nome: nomeFinal, senha_hash, perfil }).select('id,nome,perfil,criado_em,ultimo_acesso').single(), 'Utilizador cadastrado.', {
-      acao: 'incluiu', tabela: 'usuarios', resumo: `${nomeFinal} (${perfil === 'admin' ? 'administrador' : perfil === 'carga' ? 'carga' : 'operador'})`
+      acao: 'incluiu', tabela: 'usuarios', resumo: `${nomeFinal} (${perfil === 'admin' ? 'administrador' : perfil === 'carga' ? 'carga' : perfil === 'gerente_carga' ? 'gerente carga' : 'operador'})`
     }, aplicarUsuario);
   };
   const pedirRemoverUsuario = (u) =>
@@ -4693,7 +4836,7 @@ export default function App() {
               <p className="py-20 text-center text-xs uppercase text-slate-500">A carregar dados…</p>
             ) : (
               <>
-                {abaAtual === 'dashboard' && <TelaDashboard voos={ativos} desembarques={desembarques} aeronaves={aeronaves} cargas={cargas} />}
+                {abaAtual === 'dashboard' && <TelaDashboard voos={ativos} desembarques={desembarques} aeronaves={aeronaves} cargas={cargasAtivas} />}
                 {abaAtual === 'voos' && <TelaPainel voos={ativos} aeronaves={aeronaves} onEditar={editar} onApagar={pedirExclusao} />}
                 {abaAtual === 'adicionar' && (
                   <FormVoo
@@ -4719,7 +4862,7 @@ export default function App() {
                 )}
                 {abaAtual === 'carga' && (
                   <TelaCarga
-                    cargas={cargas}
+                    cargas={cargasAtivas}
                     voos={ativos}
                     aeronaves={aeronaves}
                     pronta={cargaPronta}
@@ -4728,7 +4871,7 @@ export default function App() {
                     avisar={avisar}
                   />
                 )}
-                {abaAtual === 'prestacao' && <TelaPrestacao estat={estat} pronta={estatPronta} cargas={cargas} onSalvar={salvarEstat} />}
+                {abaAtual === 'prestacao' && <TelaPrestacao estat={estat} pronta={estatPronta} cargas={cargasAtivas} onSalvar={salvarEstat} />}
                 {abaAtual === 'aeronaves' && <TelaAeronaves aeronaves={aeronaves} onAdicionar={adicionarAeronave} onEditar={editarAeronave} onRemover={pedirRemoverAeronave} />}
                 {abaAtual === 'relatorio' && <TelaRelatorio voos={ativos} desembarques={desembarques} aeronaves={aeronaves} />}
                 {abaAtual === 'historico' && <TelaHistorico historico={historico} />}
@@ -4742,7 +4885,17 @@ export default function App() {
                     onResetar={resetarSenha}
                   />
                 )}
-                {abaAtual === 'lixeira' && <TelaLixeira voos={lixeira} onRestaurar={restaurarVoo} onExcluirDef={pedirExclusaoDefinitiva} />}
+                {abaAtual === 'lixeira' && (
+                  <TelaLixeira
+                    voos={perfilAtual === 'admin' ? lixeira : []}
+                    mostrarVoos={perfilAtual === 'admin'}
+                    onRestaurar={restaurarVoo}
+                    onExcluirDef={pedirExclusaoDefinitiva}
+                    cargas={lixeiraCargas}
+                    onRestaurarCarga={restaurarCarga}
+                    onExcluirDefCarga={pedirExclusaoDefinitivaCarga}
+                  />
+                )}
               </>
             )}
           </main>

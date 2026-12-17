@@ -421,25 +421,27 @@ const AVIOES = [
   }
 ];
 
+/* Fotos reais do fundo (KC-390 da FAB). Créditos em public/CREDITOS-IMAGENS.txt */
+const FOTOS_FUNDO = [
+  { src: '/fundos/kc390-frontal.jpg', posicao: 'center 45%' },
+  { src: '/fundos/kc390-ceu.jpg', posicao: 'center 40%' },
+  { src: '/fundos/kc390-decolagem.jpg', posicao: 'center 45%' },
+  { src: '/fundos/kc390-curva.jpg', posicao: 'center 40%' },
+];
+
 function FundoAeronaves() {
   const [i, setI] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setI((x) => (x + 1) % AVIOES.length), 22000);
+    const t = setInterval(() => setI((x) => (x + 1) % FOTOS_FUNDO.length), 22000);
     return () => clearInterval(t);
   }, []);
-  const a = AVIOES[i];
-  const altura = [12, 62, 28, 72, 20, 48][i % 6];
 
   return (
     <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#1e242c]" aria-hidden="true">
       <style>{`
-        @keyframes fundo-cruzar {
-          from { transform: translateX(-520px); }
-          to { transform: translateX(calc(100vw + 520px)); }
-        }
         input:not([type="password"]):not([type="date"]):not([type="month"]):not([type="number"]):not(.sem-caixa),
         textarea { text-transform: uppercase; }
-        .fundo-aviao { left: 0; animation: fundo-cruzar 22s linear forwards; }
+        .fundo-foto { transition: opacity 2.5s ease-in-out; }
         @keyframes alerta-piscar {
           0%, 100% { opacity: 1; box-shadow: 0 0 12px rgba(245, 158, 11, 0.75); }
           50% { opacity: 0.3; box-shadow: none; }
@@ -467,25 +469,27 @@ function FundoAeronaves() {
           * { scrollbar-width: thin; scrollbar-color: rgba(107, 114, 128, 0.5) transparent; }
         }
         @media (prefers-reduced-motion: reduce) {
-          .fundo-aviao { animation: none; left: 35%; }
+          .fundo-foto { transition: none; }
           .alerta-piscar, .mapa-linha { animation: none; }
         }
       `}</style>
-      <div key={a.id} className="fundo-aviao absolute" style={{ top: `${altura}%` }}>
-        <div className="flex items-center">
-          <div className="h-[2px] w-40 bg-gradient-to-r from-transparent to-sky-400/25" />
-          <div className="w-[300px] text-sky-300">
-            {a.foto ? (
-              <img src={a.foto} alt={a.nome} className="w-full opacity-25" />
-            ) : (
-              <svg viewBox="0 0 220 70" className="w-full opacity-[0.16]" fill="currentColor">
-                {a.desenho}
-              </svg>
-            )}
-            <div className="mt-1 text-center font-mono text-[10px] uppercase tracking-widest text-sky-300/40">{a.nome}</div>
-          </div>
-        </div>
-      </div>
+      {FOTOS_FUNDO.map((f, n) => (
+        <div
+          key={f.src}
+          className="fundo-foto absolute inset-0"
+          style={{
+            backgroundImage: `url(${f.src})`,
+            backgroundSize: 'cover',
+            backgroundPosition: f.posicao,
+            filter: 'saturate(0.8)',
+            opacity: n === i ? 0.34 : 0,
+          }}
+        />
+      ))}
+      <div
+        className="absolute inset-0"
+        style={{ background: 'linear-gradient(180deg, rgba(30,36,44,0.55) 0%, rgba(30,36,44,0.80) 60%, rgba(30,36,44,0.95) 100%)' }}
+      />
     </div>
   );
 }

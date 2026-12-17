@@ -4176,8 +4176,20 @@ const semId = (lista, id) => lista.filter((x) => x.id !== id);
 const semListas = ({ lista_prevista, lista_real, ...resto }) => resto;
 const semSenha = ({ senha_hash, ...resto }) => resto;
 
+// Modo seguro: quando o Supabase tem supabase/seguranca.sql, o login passa pelo Supabase Auth
+// e o banco só entrega os dados a quem está logado (regras RLS por perfil).
+// Enquanto o SQL não for executado, o site continua no login antigo.
+const MODO = { seguro: false };
+const detectarModo = async () => {
+  if (!supabase) return false;
+  const { data, error } = await supabase.rpc('pcan_versao');
+  MODO.seguro = !error && Number(data) >= 2;
+  return MODO.seguro;
+};
+
 export default function App() {
   const [usuario, setUsuario] = useState(() => lerLocal('flightops_sessao', null));
+  const [modoPronto, setModoPronto] = useState(false);
   const [aba, setAba] = useState('dashboard');
   const [menuAberto, setMenuAberto] = useState(() => window.innerWidth >= 1024);
   const [voos, setVoos] = useState([]);
@@ -4249,8 +4261,52 @@ export default function App() {
     }
   }, []);
 
+  /* ---------- descobre o modo (seguro ou antigo) e restaura a sessão ---------- */
   useEffect(() => {
     if (!supabase) return undefined;
+    let vivo = true;
+    (async () => {
+      const seguro = await detectarModo();
+      if (seguro) {
+        const { data } = await supabase.auth.getSession();
+        const sessaoAuth = data?.session;
+        const salvo = lerLocal('flightops_sessao', null);
+        if (!sessaoAuth || !salvo || !salvo.auth) {
+          // Sessão antiga (sem token) ou expirada: precisa entrar de novo
+          if (sessaoAuth) await supabase.auth.signOut();
+          gravarLocal('flightops_sessao', null);
+          if (vivo) setUsuario(null);
+        } else {
+          const { data: eu } = await supabase.from('usuarios').select('id,nome,perfil').eq('auth_id', sessaoAuth.user.id).maybeSingle();
+          if (!eu) {
+            await supabase.auth.signOut();
+            gravarLocal('flightops_sessao', null);
+            if (vivo) setUsuario(null);
+          } else if (vivo) {
+            const sessao = { id: eu.id, nome: eu.nome, perfil: eu.perfil, auth: true };
+            gravarLocal('flightops_sessao', sessao);
+            setUsuario(sessao);
+          }
+        }
+      }
+      if (vivo) setModoPronto(true);
+    })();
+    const { data: escuta } = supabase.auth.onAuthStateChange((evento) => {
+      if (evento === 'SIGNED_OUT' && MODO.seguro) {
+        gravarLocal('flightops_sessao', null);
+        setUsuario(null);
+      }
+    });
+    return () => {
+      vivo = false;
+      escuta?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  const idSessao = usuario?.id || '';
+  useEffect(() => {
+    if (!supabase || !modoPronto) return undefined;
+    if (MODO.seguro && !idSessao) return undefined;
     carregarTudo();
     let conectouAntes = false;
     const tratar = (aoMudar, aoApagar) => (p) => {
@@ -4292,28 +4348,30 @@ export default function App() {
       window.removeEventListener('online', carregarTudo);
       clearInterval(timer);
     };
-  }, [carregarTudo]);
+  }, [carregarTudo, modoPronto, idSessao]);
 
   /* ---------- cria o administrador CAIO no primeiro uso ---------- */
   useEffect(() => {
-    if (!supabase || carregando || usuarios.length > 0 || bootstrapFeito.current) return;
+    if (!supabase || MODO.seguro || !modoPronto || carregando || usuarios.length > 0 || bootstrapFeito.current) return;
     bootstrapFeito.current = true;
     (async () => {
       const senha_hash = await hashSenha('CAIO', 'admin123');
       await supabase.from('usuarios').insert({ nome: 'CAIO', senha_hash, perfil: 'admin' });
       carregarTudo();
     })();
-  }, [carregando, usuarios.length, carregarTudo]);
+  }, [carregando, usuarios.length, carregarTudo, modoPronto]);
 
   /* ---------- regista o último acesso de quem entra no sistema ---------- */
   useEffect(() => {
     if (!supabase || !usuario || acessoRegistrado.current) return;
     acessoRegistrado.current = true;
-    supabase
-      .from('usuarios')
-      .update({ ultimo_acesso: new Date().toISOString() })
-      .eq('id', usuario.id)
-      .then(() => {});
+    if (MODO.seguro) supabase.rpc('pcan_registrar_acesso').then(() => {});
+    else
+      supabase
+        .from('usuarios')
+        .update({ ultimo_acesso: new Date().toISOString() })
+        .eq('id', usuario.id)
+        .then(() => {});
   }, [usuario]);
 
   const sair = useCallback(() => {
@@ -4323,6 +4381,16 @@ export default function App() {
     gravarLocal('flightops_sessao', null);
     setAba('dashboard');
     acessoRegistrado.current = false;
+    if (MODO.seguro) {
+      // Limpa os dados da memória: o próximo a entrar só recebe o que o perfil dele permite
+      setVoos([]);
+      setDesembarques([]);
+      setCargas([]);
+      setEstat([]);
+      setUsuarios([]);
+      setHistorico([]);
+      supabase.auth.signOut();
+    }
   }, []);
 
   // Se o utilizador logado foi removido, encerra a sessão
@@ -4341,7 +4409,7 @@ export default function App() {
   const gravar = async (consulta, msgOk, log, aplicar) => {
     const { data, error } = await consulta;
     if (error) {
-      avisar(error.code === '23505' ? 'Já existe um registo com esse nome.' : `Erro: ${error.message}`, 'erro');
+      avisar(error.code === '23505' ? 'Já existe um registo com esse nome.' : error.code === 'P0001' ? error.message : `Erro: ${error.message}`, 'erro');
       return false;
     }
     if (aplicar) aplicar(data);
@@ -4361,7 +4429,26 @@ export default function App() {
   const agora = () => new Date().toISOString();
   const carimbo = () => ({ ultima_alt_por: usuario.nome, ultima_alt_em: agora() });
 
+  // Login seguro: o servidor confere a senha (e migra o utilizador para o Supabase Auth no 1.º acesso)
+  const entrarSeguro = async (nome, senha) => {
+    const { data: email, error } = await supabase.rpc('pcan_preparar_login', { p_nome: nome, p_senha: senha });
+    if (error) return 'Falha de ligação ao servidor. Tente novamente.';
+    if (!email) return 'Utilizador ou senha inválidos.';
+    const { data: s, error: e2 } = await supabase.auth.signInWithPassword({ email, password: senha });
+    if (e2 || !s?.user) return /rate|many/i.test(e2?.message || '') ? 'Muitas tentativas. Aguarde alguns minutos.' : 'Utilizador ou senha inválidos.';
+    const { data: eu } = await supabase.from('usuarios').select('id,nome,perfil').eq('auth_id', s.user.id).maybeSingle();
+    if (!eu) {
+      await supabase.auth.signOut();
+      return 'Utilizador sem perfil. Fale com o administrador.';
+    }
+    const sessao = { id: eu.id, nome: eu.nome, perfil: eu.perfil, auth: true };
+    gravarLocal('flightops_sessao', sessao);
+    setUsuario(sessao);
+    return null;
+  };
+
   const entrar = async (nome, senha) => {
+    if (MODO.seguro || (await detectarModo())) return entrarSeguro(nome, senha);
     const { data, error } = await supabase
       .from('usuarios')
       .select('id,nome,perfil,senha_hash')
@@ -4378,6 +4465,16 @@ export default function App() {
 
   // Confere utilizador e senha sem entrar no sistema
   const verificarSenha = async (nome, senha) => {
+    if (MODO.seguro) {
+      const { data: email, error: e1 } = await supabase.rpc('pcan_preparar_login', { p_nome: nome, p_senha: senha });
+      if (e1) return 'erro';
+      if (!email) return 'invalida';
+      // Confere pelo próprio Supabase Auth (que limita tentativas) e sai em seguida
+      const { error: e2 } = await supabase.auth.signInWithPassword({ email, password: senha });
+      if (e2) return /rate|many/i.test(e2.message || '') ? 'erro' : 'invalida';
+      await supabase.auth.signOut();
+      return 'ok';
+    }
     const { data, error } = await supabase
       .from('usuarios')
       .select('senha_hash')
@@ -4544,8 +4641,10 @@ export default function App() {
       avisar('A senha deve ter no mínimo 6 caracteres.', 'erro');
       return false;
     }
-    const senha_hash = await hashSenha(usuario.nome, nova);
-    return gravar(supabase.from('usuarios').update({ senha_hash }).eq('id', usuario.id), 'Senha atualizada.', {
+    const consulta = MODO.seguro
+      ? supabase.rpc('pcan_trocar_senha', { p_senha: nova })
+      : supabase.from('usuarios').update({ senha_hash: await hashSenha(usuario.nome, nova) }).eq('id', usuario.id);
+    return gravar(consulta, 'Senha atualizada.', {
       acao: 'alterou', tabela: 'usuarios', registro_id: usuario.id, resumo: `Senha de ${usuario.nome} alterada`
     });
   };
@@ -4556,8 +4655,10 @@ export default function App() {
       avisar('A senha deve ter no mínimo 6 caracteres.', 'erro');
       return false;
     }
-    const senha_hash = await hashSenha(u.nome, nova);
-    return gravar(supabase.from('usuarios').update({ senha_hash }).eq('id', u.id), `Senha de ${u.nome} redefinida.`, {
+    const consulta = MODO.seguro
+      ? supabase.rpc('pcan_admin_resetar_senha', { p_usuario: u.id, p_senha: nova })
+      : supabase.from('usuarios').update({ senha_hash: await hashSenha(u.nome, nova) }).eq('id', u.id);
+    return gravar(consulta, `Senha de ${u.nome} redefinida.`, {
       acao: 'alterou', tabela: 'usuarios', registro_id: u.id, resumo: `Senha de ${u.nome} redefinida pelo administrador`
     });
   };
@@ -4566,9 +4667,11 @@ export default function App() {
       avisar('A senha deve ter no mínimo 6 caracteres.', 'erro');
       return false;
     }
-    const senha_hash = await hashSenha(nome, senha);
     const nomeFinal = nome.trim().toUpperCase();
-    return gravar(supabase.from('usuarios').insert({ nome: nomeFinal, senha_hash, perfil }).select('id,nome,perfil,criado_em,ultimo_acesso').single(), 'Utilizador cadastrado.', {
+    const consulta = MODO.seguro
+      ? supabase.rpc('pcan_admin_criar_usuario', { p_nome: nomeFinal, p_senha: senha, p_perfil: perfil }).single()
+      : supabase.from('usuarios').insert({ nome: nomeFinal, senha_hash: await hashSenha(nome, senha), perfil }).select('id,nome,perfil,criado_em,ultimo_acesso').single();
+    return gravar(consulta, 'Utilizador cadastrado.', {
       acao: 'incluiu', tabela: 'usuarios', resumo: `${nomeFinal} (${perfil === 'admin' ? 'administrador' : perfil === 'carga' ? 'carga' : 'operador'})`
     }, aplicarUsuario);
   };
@@ -4578,7 +4681,7 @@ export default function App() {
       texto: `${u.nome} deixará de conseguir entrar no sistema.`,
       botao: 'Sim, remover',
       aoConfirmar: () =>
-        gravar(supabase.from('usuarios').delete().eq('id', u.id), 'Utilizador removido.', {
+        gravar(MODO.seguro ? supabase.rpc('pcan_admin_remover_usuario', { p_usuario: u.id }) : supabase.from('usuarios').delete().eq('id', u.id), 'Utilizador removido.', {
           acao: 'excluiu', tabela: 'usuarios', registro_id: u.id, resumo: u.nome
         }, () => setUsuarios((l) => semId(l, u.id)))
     });
@@ -4597,7 +4700,7 @@ export default function App() {
 
   /* ---------- renderização ---------- */
   if (!supabaseConfigurado) return <TelaConfig />;
-  if (!usuario) return <TelaLogin onEntrar={entrar} onVerificar={verificarSenha} online={online} />;
+  if (!usuario) return <TelaLogin onEntrar={entrar} onVerificar={verificarSenha} online={online || (MODO.seguro && modoPronto)} />;
 
   const abaAtual = MENU.find((m) => m.id === aba && podeVer(m, perfilAtual)) ? aba : perfilAtual === 'carga' ? 'carga' : 'dashboard';
 

@@ -7,6 +7,7 @@
 --      admin    → tudo
 --      operador → voos, desembarques, aeronaves, histórico, dashboard (inclui ver cargas)
 --      carga    → só a aba Carga (e a lista de aeronaves)
+--      gerente_carga → dashboard, carga, prestação de contas, relatório e lixeira da carga
 --  * As senhas passam a ficar no Supabase Auth (bcrypt), não mais na tabela usuarios.
 --    Cada utilizador é migrado automaticamente no primeiro login, com a MESMA senha.
 --  * Criar, remover e trocar senha de utilizadores passa a ser feito pelo servidor.
@@ -198,16 +199,20 @@ alter table public.historico enable row level security;
 alter table public.cargas enable row level security;
 alter table public.estatistica_mensal enable row level security;
 
--- Voos: admin e operador. Exclusão definitiva (Lixeira) só admin.
-create policy "voos ler" on public.voos for select to authenticated using (public.pcan_perfil() in ('admin', 'operador'));
+-- Voos: admin e operador. O gerente de carga só lê (dashboard e relatório). Exclusão definitiva só admin.
+create policy "voos ler" on public.voos for select to authenticated using (public.pcan_perfil() in ('admin', 'operador', 'gerente_carga'));
 create policy "voos incluir" on public.voos for insert to authenticated with check (public.pcan_perfil() in ('admin', 'operador'));
 create policy "voos alterar" on public.voos for update to authenticated
   using (public.pcan_perfil() in ('admin', 'operador')) with check (public.pcan_perfil() in ('admin', 'operador'));
 create policy "voos apagar" on public.voos for delete to authenticated using (public.pcan_perfil() = 'admin');
 
--- Desembarques: admin e operador
-create policy "desembarques acesso" on public.desembarques for all to authenticated
+-- Desembarques: admin e operador; o gerente de carga só lê (dashboard)
+create policy "desembarques ler" on public.desembarques for select to authenticated
+  using (public.pcan_perfil() in ('admin', 'operador', 'gerente_carga'));
+create policy "desembarques incluir" on public.desembarques for insert to authenticated with check (public.pcan_perfil() in ('admin', 'operador'));
+create policy "desembarques alterar" on public.desembarques for update to authenticated
   using (public.pcan_perfil() in ('admin', 'operador')) with check (public.pcan_perfil() in ('admin', 'operador'));
+create policy "desembarques apagar" on public.desembarques for delete to authenticated using (public.pcan_perfil() in ('admin', 'operador'));
 
 -- Aeronaves: todos os perfis leem (a aba Carga usa a lista); admin e operador alteram
 create policy "aeronaves ler" on public.aeronaves for select to authenticated using (public.pcan_perfil() is not null);
@@ -216,18 +221,20 @@ create policy "aeronaves alterar" on public.aeronaves for update to authenticate
   using (public.pcan_perfil() in ('admin', 'operador')) with check (public.pcan_perfil() in ('admin', 'operador'));
 create policy "aeronaves apagar" on public.aeronaves for delete to authenticated using (public.pcan_perfil() in ('admin', 'operador'));
 
--- Cargas: todos os perfis leem (o dashboard mostra a carga); admin e carga alteram
+-- Cargas: todos os perfis leem (o dashboard mostra a carga); admin, carga e gerente de carga alteram.
+-- Excluir manda para a Lixeira (é uma alteração); apagar de vez só admin e gerente de carga.
 create policy "cargas ler" on public.cargas for select to authenticated using (public.pcan_perfil() is not null);
-create policy "cargas incluir" on public.cargas for insert to authenticated with check (public.pcan_perfil() in ('admin', 'carga'));
+create policy "cargas incluir" on public.cargas for insert to authenticated with check (public.pcan_perfil() in ('admin', 'carga', 'gerente_carga'));
 create policy "cargas alterar" on public.cargas for update to authenticated
-  using (public.pcan_perfil() in ('admin', 'carga')) with check (public.pcan_perfil() in ('admin', 'carga'));
-create policy "cargas apagar" on public.cargas for delete to authenticated using (public.pcan_perfil() in ('admin', 'carga'));
+  using (public.pcan_perfil() in ('admin', 'carga', 'gerente_carga')) with check (public.pcan_perfil() in ('admin', 'carga', 'gerente_carga'));
+create policy "cargas apagar" on public.cargas for delete to authenticated using (public.pcan_perfil() in ('admin', 'gerente_carga'));
 
--- Prestação de contas: admin e operador leem; só admin altera
-create policy "estatistica ler" on public.estatistica_mensal for select to authenticated using (public.pcan_perfil() in ('admin', 'operador'));
-create policy "estatistica incluir" on public.estatistica_mensal for insert to authenticated with check (public.pcan_perfil() = 'admin');
+-- Prestação de contas: admin, operador e gerente de carga leem; admin e gerente de carga alteram
+create policy "estatistica ler" on public.estatistica_mensal for select to authenticated
+  using (public.pcan_perfil() in ('admin', 'operador', 'gerente_carga'));
+create policy "estatistica incluir" on public.estatistica_mensal for insert to authenticated with check (public.pcan_perfil() in ('admin', 'gerente_carga'));
 create policy "estatistica alterar" on public.estatistica_mensal for update to authenticated
-  using (public.pcan_perfil() = 'admin') with check (public.pcan_perfil() = 'admin');
+  using (public.pcan_perfil() in ('admin', 'gerente_carga')) with check (public.pcan_perfil() in ('admin', 'gerente_carga'));
 create policy "estatistica apagar" on public.estatistica_mensal for delete to authenticated using (public.pcan_perfil() = 'admin');
 
 -- Histórico: admin e operador leem tudo; cada um lê o que ele mesmo gravou.
